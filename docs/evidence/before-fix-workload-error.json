@@ -1,0 +1,62 @@
+{
+  "scenario": {
+    "videos": 200,
+    "video_frames": 60,
+    "images": 60,
+    "outage_mode": "error",
+    "outage_window_seconds": [
+      1.0,
+      21.0
+    ],
+    "seed": 20261128
+  },
+  "settled": true,
+  "status_counts": {
+    "ws_unverified": {
+      "published": 200
+    },
+    "ws_verified": {
+      "published": 60
+    }
+  },
+  "published_unchecked": 0,
+  "unsafe_published": 50,
+  "still_pending": 0,
+  "provider": {
+    "requests_per_upload": 3.108,
+    "scorings_per_upload": 1.0,
+    "max_scorings_for_one_media": 1,
+    "billed_frames": 1660,
+    "spend_usd": 6.64,
+    "spend_if_every_frame_sent_usd": 48.24
+  },
+  "oldest_waiting_job_age_seconds": 21.7,
+  "image_seconds_to_first_decision": {
+    "submitted_during_outage": {
+      "count": 39,
+      "p50": 11.2,
+      "p95": 21.2,
+      "max": 22.0
+    },
+    "submitted_after_outage": {
+      "count": 19,
+      "p50": 0.4,
+      "p95": 0.6,
+      "max": 0.8
+    }
+  },
+  "image_seconds_to_published": {
+    "submitted_during_outage": {
+      "count": 39,
+      "p50": 11.2,
+      "p95": 21.2,
+      "max": 22.0
+    },
+    "submitted_after_outage": {
+      "count": 19,
+      "p50": 0.4,
+      "p95": 0.6,
+      "max": 0.8
+    }
+  }
+}
