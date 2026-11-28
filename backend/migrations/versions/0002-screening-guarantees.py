@@ -59,6 +59,26 @@ def upgrade() -> None:
         "provider_calls",
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
     )
+    # The incident left media scored two or three times. Keep the first scoring of each media
+    # item and retire the rest, otherwise the unique index below cannot be built.
+    op.execute(
+        """
+        UPDATE provider_calls
+        SET state = 'failed',
+            error_class = 'duplicate',
+            error = 'duplicate scoring recorded before the single-call guarantee'
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, row_number() OVER (
+                    PARTITION BY media_id, provider ORDER BY created_at, id
+                ) AS position
+                FROM provider_calls
+                WHERE state IN ('in_flight', 'accepted', 'succeeded')
+            ) AS ranked
+            WHERE position > 1
+        )
+        """
+    )
     op.create_index(
         "uq_provider_calls_one_live_call",
         "provider_calls",
