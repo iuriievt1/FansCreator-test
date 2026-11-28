@@ -37,6 +37,7 @@ class JobState(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     WAITING_CALLBACK = "waiting_callback"
+    PARKED = "parked"
     DONE = "done"
 
 
@@ -45,3 +46,10 @@ class ProviderCallState(StrEnum):
     ACCEPTED = "accepted"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+
+
+LIVE_PROVIDER_CALL_STATES = (
+    ProviderCallState.IN_FLIGHT,
+    ProviderCallState.ACCEPTED,
+    ProviderCallState.SUCCEEDED,
+)

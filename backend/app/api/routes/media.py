@@ -1,9 +1,18 @@
 import structlog
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import JSONResponse
 
-from app.api.dependencies import MemberDep, OptionalCallerDep, SessionDep, WorkSignalDep
-from app.api.schemas import MediaAccepted, MediaDocument, MediaView
-from app.enums import MediaKind, MediaStatus
+from app.api.dependencies import (
+    MemberDep,
+    OptionalCallerDep,
+    PromptPolicyDep,
+    SessionDep,
+    SettingsDep,
+    WorkSignalDep,
+)
+from app.api.routes.generations import refuse_prompt
+from app.api.schemas import MediaAccepted, MediaDocument, MediaView, PromptRefused
+from app.enums import MediaKind, MediaSource, MediaStatus
 from app.models import Media, new_id
 from app.queue import enqueue_screening
 
@@ -11,13 +20,30 @@ router = APIRouter(tags=["media"])
 logger = structlog.get_logger(__name__)
 
 
-@router.post("/media", status_code=status.HTTP_202_ACCEPTED, response_model=MediaAccepted)
+@router.post(
+    "/media",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=MediaAccepted,
+    responses={status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": PromptRefused}},
+)
 async def submit_media_document(
     document: MediaDocument,
     caller: MemberDep,
     session: SessionDep,
+    settings: SettingsDep,
+    prompt_policy: PromptPolicyDep,
     work_signal: WorkSignalDep,
-) -> MediaAccepted:
+) -> MediaAccepted | JSONResponse:
+    if document.source is MediaSource.GENERATION and document.prompt is not None:
+        refusal = refuse_prompt(document.prompt, prompt_policy, caller)
+        if refusal is not None:
+            return refusal
+    if len(document.frames) > settings.document_max_frames:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"a document may have at most {settings.document_max_frames} frames",
+        )
+
     media = Media(
         id=new_id(),
         workspace_id=caller.workspace_id,

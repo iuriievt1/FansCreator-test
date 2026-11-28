@@ -67,12 +67,12 @@ async def test_media_held_during_outage_is_rescreened_when_provider_recovers(
         assert (await fetch(api, media_id, MEMBER_VERIFIED))["status"] == "held"
     calls_during_outage = len(paid_api.calls)
 
+    async def statuses() -> set[str]:
+        return {(await fetch(api, media_id, MEMBER_VERIFIED))["status"] for media_id in media_ids}
+
     paid_api.behaviour = Behaviour.SCORE
     async with asyncio.timeout(10):
-        while any(
-            (await fetch(api, media_id, MEMBER_VERIFIED))["status"] != "published"
-            for media_id in media_ids
-        ):
+        while await statuses() != {"published"}:
             await asyncio.sleep(settings.breaker_cooldown_seconds)
             await worker.run_maintenance_once()
             await drain(worker)

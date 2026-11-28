@@ -50,6 +50,8 @@ class MediaView(BaseModel):
     type: MediaType
     source: MediaSource
     hold_kind: HoldKind | None
+    frames_total: int | None
+    frames_covered: int | None
     created_at: datetime
     updated_at: datetime
 
@@ -64,6 +66,8 @@ class MediaView(BaseModel):
             type=media.media_type,
             source=media.source,
             hold_kind=media.hold_kind,
+            frames_total=media.frames_total,
+            frames_covered=media.frames_covered,
             created_at=media.created_at,
             updated_at=media.updated_at,
         )
@@ -71,8 +75,11 @@ class MediaView(BaseModel):
 
 class ReviewItem(MediaView):
     created_by: str
+    rescreen_pending: bool
 
     @classmethod
-    def from_media(cls, media: Media) -> Self:
+    def from_media(cls, media: Media, *, rescreen_pending: bool = False) -> Self:
         view = MediaView.from_media(media)
-        return cls(**view.model_dump(), created_by=media.created_by)
+        return cls(
+            **view.model_dump(), created_by=media.created_by, rescreen_pending=rescreen_pending
+        )

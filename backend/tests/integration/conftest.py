@@ -117,5 +117,4 @@ async def worker(
 ) -> AsyncIterator[Worker]:
     providers = build_providers(settings)
     yield build_worker(settings, session_factory, redis, providers)
-    for provider in providers.values():
-        await provider.aclose()
+    await providers.aclose()

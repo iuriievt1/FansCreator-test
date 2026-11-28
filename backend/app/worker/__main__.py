@@ -25,8 +25,7 @@ async def main() -> None:
     try:
         await worker.run(stop)
     finally:
-        for provider in providers.values():
-            await provider.aclose()
+        await providers.aclose()
         await redis.aclose()
         await engine.dispose()
 

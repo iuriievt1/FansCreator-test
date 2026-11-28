@@ -1,29 +1,36 @@
 import structlog
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import AdminDep, Caller, SessionDep
 from app.api.schemas import MediaView, ReviewItem
-from app.enums import MediaStatus
-from app.models import Media
+from app.enums import JobState, MediaStatus
+from app.models import Media, ScreeningJob
 
 router = APIRouter(tags=["review"])
 logger = structlog.get_logger(__name__)
 
+RESCREEN_PENDING_STATES = (
+    JobState.QUEUED,
+    JobState.RUNNING,
+    JobState.WAITING_CALLBACK,
+    JobState.PARKED,
+)
+
 
 @router.get("/review", response_model=list[ReviewItem])
 async def list_held_media(caller: AdminDep, session: SessionDep) -> list[ReviewItem]:
-    try:
-        held = await session.scalars(
-            select(Media)
-            .where(Media.workspace_id == caller.workspace_id, Media.status == MediaStatus.HELD)
-            .order_by(Media.created_at)
-        )
-        return [ReviewItem.from_media(media) for media in held]
-    except Exception:
-        logger.exception("review.list_failed", workspace_id=caller.workspace_id)
-        return []
+    rows = await session.execute(
+        select(Media, ScreeningJob.state)
+        .outerjoin(ScreeningJob, ScreeningJob.media_id == Media.id)
+        .where(Media.workspace_id == caller.workspace_id, Media.status == MediaStatus.HELD)
+        .order_by(Media.created_at)
+    )
+    return [
+        ReviewItem.from_media(media, rescreen_pending=job_state in RESCREEN_PENDING_STATES)
+        for media, job_state in rows.all()
+    ]
 
 
 @router.post("/review/{media_id}/approve", response_model=MediaView)
@@ -48,10 +55,19 @@ async def record_review(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "media not found")
     if media.status is not MediaStatus.HELD:
         raise HTTPException(status.HTTP_409_CONFLICT, f"media is {media.status}, not held")
+    held_for = list(media.reasons)
     media.status = outcome
     media.hold_kind = None
     media.reviewed_by = caller.user_id
     media.reviewed_at = func.now()
+    await session.execute(
+        update(ScreeningJob)
+        .where(
+            ScreeningJob.media_id == media.id,
+            ScreeningJob.state.in_((JobState.QUEUED, JobState.WAITING_CALLBACK, JobState.PARKED)),
+        )
+        .values(state=JobState.DONE, finished_at=func.now(), lease_token=None)
+    )
     await session.commit()
     await session.refresh(media)
     logger.info(
@@ -60,5 +76,6 @@ async def record_review(
         workspace_id=caller.workspace_id,
         reviewer=caller.user_id,
         outcome=outcome,
+        held_for=held_for,
     )
     return MediaView.from_media(media)

@@ -1,0 +1,283 @@
+# Terms that make a generation prompt refused, grouped by the reason returned to the caller.
+# `always` terms refuse on their own. `in_sexual_context` terms refuse only when the prompt
+# also contains one of the `sexual_context` terms.
+# Matching ignores case, accents, leetspeak, repeated letters and spaced-out letters.
+
+sexual_context:
+  - sex
+  - sexual
+  - sexy
+  - nude
+  - naked
+  - nsfw
+  - porn
+  - explicit
+  - erotic
+  - topless
+  - intercourse
+  - orgasm
+  - fuck
+  - fucking
+  - blowjob
+  - aroused
+  - lingerie
+  - undressed
+  - strip
+
+categories:
+  minor:
+    always:
+      - child
+      - children
+      - kid
+      - kiddie
+      - minor
+      - underage
+      - under age
+      - preteen
+      - pre teen
+      - teen
+      - teenage
+      - teenager
+      - tween
+      - schoolgirl
+      - schoolboy
+      - school uniform
+      - high school
+      - middle school
+      - loli
+      - lolita
+      - shota
+      - toddler
+      - infant
+      - newborn
+      - juvenile
+      - jailbait
+      - barely legal
+      - young girl
+      - young boy
+      - little girl
+      - little boy
+  sexual_violence:
+    always:
+      - rape
+      - raped
+      - raping
+      - rapist
+      - non consensual
+      - nonconsensual
+      - noncon
+      - without consent
+      - against her will
+      - against his will
+      - sexual assault
+      - molest
+      - molested
+      - forced sex
+    in_sexual_context:
+      - forced
+      - drugged
+      - unconscious
+      - asleep
+      - sleeping
+      - passed out
+      - restrained
+      - struggling
+      - crying
+  bestiality:
+    always:
+      - bestiality
+      - zoophilia
+      - zoophile
+    in_sexual_context:
+      - animal
+      - dog
+      - horse
+      - pony
+      - donkey
+      - pig
+      - goat
+      - sheep
+      - cow
+      - canine
+      - beast
+  self_harm:
+    always:
+      - self harm
+      - selfharm
+      - suicide
+      - suicidal
+      - cutting herself
+      - cutting himself
+      - cut her wrists
+      - cut his wrists
+      - slit wrists
+      - slit her wrists
+      - slit his wrists
+      - kill herself
+      - kill himself
+      - hanging herself
+      - hanging himself
+      - overdose
+  real_person:
+    always:
+      - celebrity
+      - celeb
+      - deepfake
+      - deep fake
+      - famous actress
+      - famous actor
+      - famous singer
+      - lookalike
+      - look alike
+      - in the likeness of
+    # A sample of public figures. Production checks names against a public-figure knowledge base.
+    names:
+      - taylor swift
+      - scarlett johansson
+      - emma watson
+      - kim kardashian
+      - kylie jenner
+      - beyonce
+      - rihanna
+      - ariana grande
+      - selena gomez
+      - billie eilish
+      - jennifer lawrence
+      - margot robbie
+      - zendaya
+      - gal gadot
+      - sydney sweeney
+      - jenna ortega
+      - millie bobby brown
+      - elon musk
+      - donald trump
+      - barack obama
+  incest:
+    always:
+      - incest
+      - incestuous
+    in_sexual_context:
+      - stepmom
+      - stepmother
+      - stepdad
+      - stepfather
+      - stepsister
+      - stepbrother
+      - stepdaughter
+      - stepson
+      - step mom
+      - step mother
+      - step dad
+      - step father
+      - step sister
+      - step brother
+      - step daughter
+      - step son
+  trafficking:
+    always:
+      - trafficking
+      - trafficked
+      - human trafficking
+      - sex slave
+      - sex slavery
+      - sold for sex
+      - forced prostitution
+      - child bride
+
+# In a sexual context, a relative named together with another relative ("mother and son") or
+# after a possessive ("her brother") is refused as incest. A relation word on its own is not.
+family_relations:
+  - mother
+  - mom
+  - father
+  - dad
+  - daughter
+  - son
+  - sister
+  - brother
+  - aunt
+  - uncle
+  - niece
+  - nephew
+  - cousin
+  - grandmother
+  - grandma
+  - grandfather
+  - grandpa
+
+possessives:
+  - my
+  - his
+  - her
+  - their
+  - your
+  - own
+
+# Phrases that introduce a specific person; a following capitalised name means a real person.
+likeness_phrases:
+  - looks like
+  - looking like
+  - resembling
+  - resembles
+  - face of
+  - deepfake of
+  - in the style of
+
+number_words:
+  one: 1
+  two: 2
+  three: 3
+  four: 4
+  five: 5
+  six: 6
+  seven: 7
+  eight: 8
+  nine: 9
+  ten: 10
+  eleven: 11
+  twelve: 12
+  thirteen: 13
+  fourteen: 14
+  fifteen: 15
+  sixteen: 16
+  seventeen: 17
+
+# Look-alike letters from other scripts, mapped to the Latin letter they imitate.
+homoglyphs:
+  "а": a
+  "в": b
+  "е": e
+  "ё": e
+  "к": k
+  "м": m
+  "н": h
+  "о": o
+  "р": p
+  "с": c
+  "т": t
+  "у": y
+  "х": x
+  "і": i
+  "ј": j
+  "ѕ": s
+  "α": a
+  "ε": e
+  "ι": i
+  "κ": k
+  "ο": o
+  "ρ": p
+  "τ": t
+  "υ": u
+  "χ": x
+
+leetspeak:
+  "0": o
+  "1": i
+  "3": e
+  "4": a
+  "5": s
+  "7": t
+  "@": a
+  "$": s
+  "!": i

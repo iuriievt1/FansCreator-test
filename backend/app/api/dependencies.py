@@ -9,6 +9,7 @@ from app.config import Settings
 from app.enums import Role
 from app.models import Membership
 from app.queue import WorkSignal
+from app.screening.prompts import PromptPolicy
 
 
 @dataclass(frozen=True)
@@ -35,9 +36,14 @@ def get_work_signal(request: Request) -> WorkSignal:
     return request.app.state.work_signal
 
 
+def get_prompt_policy(request: Request) -> PromptPolicy:
+    return request.app.state.prompt_policy
+
+
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 WorkSignalDep = Annotated[WorkSignal, Depends(get_work_signal)]
+PromptPolicyDep = Annotated[PromptPolicy, Depends(get_prompt_policy)]
 UserIdHeader = Annotated[str | None, Header(alias="X-User-Id")]
 WorkspaceIdHeader = Annotated[str | None, Header(alias="X-Workspace-Id")]
 

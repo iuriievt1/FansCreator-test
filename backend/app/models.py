@@ -41,6 +41,12 @@ NAMING_CONVENTION = {
 }
 
 
+PUBLISHED_ONLY_WHEN_CHECKED = (
+    "status <> 'published' OR reviewed_at IS NOT NULL "
+    "OR (screened_at IS NOT NULL AND frames_total > 0 AND frames_covered = frames_total)"
+)
+
+
 def new_id() -> str:
     return str(uuid.uuid4())
 
@@ -102,6 +108,8 @@ class Media(Base):
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     is_explicit: Mapped[bool | None] = mapped_column(Boolean)
+    frames_total: Mapped[int | None] = mapped_column(Integer)
+    frames_covered: Mapped[int | None] = mapped_column(Integer)
     screened_at: Mapped[datetime | None]
     reviewed_by: Mapped[str | None] = mapped_column(String(64))
     reviewed_at: Mapped[datetime | None]
@@ -112,6 +120,7 @@ class Media(Base):
         CheckConstraint("(status = 'held') = (hold_kind IS NOT NULL)", name="hold_kind_when_held"),
         CheckConstraint("(kind = 'document') = (frames IS NOT NULL)", name="document_has_frames"),
         CheckConstraint("(kind = 'file') = (file_path IS NOT NULL)", name="file_has_path"),
+        CheckConstraint(PUBLISHED_ONLY_WHEN_CHECKED, name="published_only_when_checked"),
         Index(None, "workspace_id", "status", "created_at"),
     )
 
@@ -128,6 +137,10 @@ class ScreeningJob(Base):
     lease_token: Mapped[str | None] = mapped_column(String(36))
     lease_expires_at: Mapped[datetime | None]
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    failure_counts: Mapped[dict[str, int]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    parked_provider: Mapped[str | None] = mapped_column(String(32))
     last_error: Mapped[str | None] = mapped_column(Text)
     callback_deadline: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
@@ -145,6 +158,12 @@ class ScreeningJob(Base):
             "lease_expires_at",
             postgresql_where=text("state = 'running'"),
         ),
+        Index(
+            "ix_screening_jobs_parked",
+            "parked_provider",
+            "updated_at",
+            postgresql_where=text("state = 'parked'"),
+        ),
     )
 
 
@@ -158,6 +177,7 @@ class ProviderCall(Base):
     idempotency_key: Mapped[str] = mapped_column(String(128))
     state: Mapped[ProviderCallState] = mapped_column(string_enum(ProviderCallState))
     owner_token: Mapped[str] = mapped_column(String(36))
+    lease_expires_at: Mapped[datetime | None]
     frame_indices: Mapped[list[int]] = mapped_column(JSONB)
     http_status: Mapped[int | None] = mapped_column(Integer)
     error_class: Mapped[str | None] = mapped_column(String(32))
@@ -166,4 +186,13 @@ class ProviderCall(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     completed_at: Mapped[datetime | None]
 
-    __table_args__ = (Index(None, "media_id", "provider", "created_at"),)
+    __table_args__ = (
+        Index(None, "media_id", "provider", "created_at"),
+        Index(
+            "uq_provider_calls_one_live_call",
+            "media_id",
+            "provider",
+            unique=True,
+            postgresql_where=text("state IN ('in_flight', 'accepted', 'succeeded')"),
+        ),
+    )

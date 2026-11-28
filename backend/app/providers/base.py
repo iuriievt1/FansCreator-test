@@ -4,6 +4,11 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 
+class FrameKind(StrEnum):
+    SIGNALS = "signals"
+    PIXELS = "pixels"
+
+
 class ErrorClass(StrEnum):
     TIMEOUT = "timeout"
     RATE_LIMITED = "rate_limited"
@@ -61,12 +66,15 @@ class AcceptedForLater:
     request_id: str | None = None
 
 
-def frames_to_json(frames: tuple[FrameScores, ...]) -> dict[str, Any]:
+def frames_to_json(
+    frames: tuple[FrameScores, ...], model_version: str | None = None
+) -> dict[str, Any]:
     return {
+        "model_version": model_version,
         "frames": [
             {"index": frame.index, "scores": dict(frame.scores), "face_count": frame.face_count}
             for frame in frames
-        ]
+        ],
     }
 
 
@@ -83,6 +91,7 @@ def frames_from_json(data: Mapping[str, Any]) -> tuple[FrameScores, ...]:
 
 class ModerationProvider(Protocol):
     name: str
+    accepts: FrameKind
 
     async def score(self, request: ScoreRequest) -> ScoredResult | AcceptedForLater: ...
 

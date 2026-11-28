@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.providers.base import (
     AcceptedForLater,
     ErrorClass,
+    FrameKind,
     FrameScores,
     ProviderError,
     ScoredResult,
@@ -80,6 +81,7 @@ class PaidApiProvider:
     """Client for the metered moderation API that scores test documents frame by frame."""
 
     name = "mock"
+    accepts = FrameKind.SIGNALS
 
     def __init__(
         self,
