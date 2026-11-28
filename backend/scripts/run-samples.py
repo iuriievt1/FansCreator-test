@@ -127,7 +127,7 @@ def markdown(summary: dict[str, Any]) -> str:
 
 
 async def main(args: argparse.Namespace) -> dict[str, Any]:
-    expected = json.loads((args.samples / "expected.json").read_text())
+    expected = json.loads((args.samples / "labels" / "expected.json").read_text())
     documents = {
         name: json.loads((args.samples / "documents" / f"{name}.json").read_text())
         for name in expected

@@ -29,5 +29,8 @@
     "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
+  },
+  "prettier": {
+    "printWidth": 100
   }
 }

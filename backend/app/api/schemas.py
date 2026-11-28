@@ -12,7 +12,7 @@ class Frame(BaseModel):
     face_count: int = Field(ge=0)
     est_age: list[Annotated[float, Field(ge=0, le=150)]] = Field(default_factory=list)
     phash: str = Field(pattern=r"^[0-9a-fA-F]{1,64}$")
-    motion: float = Field(ge=0)
+    motion: float | None = Field(default=None, ge=0)
     ocr_text: str | None = ""
     scene_change: bool = False
 

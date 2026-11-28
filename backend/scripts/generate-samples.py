@@ -3,8 +3,8 @@
     uv run python scripts/generate-samples.py ../samples
 
 Raw signals cannot express everything a real model sees (a celebrity's face, self-harm, an
-animal). Those frames get a fixed phash, and truth.json tells the provider stand-in what its
-"model" sees on that phash. Our service never reads truth.json.
+animal). Those frames get a fixed phash, and labels/truth.json tells the provider stand-in what
+its "model" sees on that phash. Our service never reads it.
 """
 
 import argparse
@@ -306,8 +306,10 @@ def main() -> None:
     documents.mkdir(parents=True, exist_ok=True)
     for name, document in sample.documents.items():
         (documents / f"{name}.json").write_text(json.dumps(document, indent=1) + "\n")
-    (args.directory / "expected.json").write_text(json.dumps(sample.expected, indent=2) + "\n")
-    (args.directory / "truth.json").write_text(json.dumps(sample.truth, indent=1) + "\n")
+    labels = args.directory / "labels"
+    labels.mkdir(parents=True, exist_ok=True)
+    (labels / "expected.json").write_text(json.dumps(sample.expected, indent=2) + "\n")
+    (labels / "truth.json").write_text(json.dumps(sample.truth, indent=1) + "\n")
     print(f"wrote {len(sample.documents)} documents to {documents}")
 
 

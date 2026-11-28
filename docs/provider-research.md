@@ -30,7 +30,7 @@ Each image API call (moderation, faces, celebrities) costs $1.00 per 1,000 up to
 
 | Plan | Price a month | Operations included | Extra operation |
 | --- | --- | --- | --- |
-| Free | $0 | 2,000 (500 a day) | — |
+| Free | $0 | 2,000 (500 a day) | none |
 | Starter | $29 / $99 | 10,000 / 50,000 | $0.002 / $0.0018 |
 | Pro | $99 / $399 | 40,000 / 200,000 | $0.002 / $0.0015 |
 | Above 500,000 | contact sales | | |
