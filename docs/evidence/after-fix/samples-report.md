@@ -1,3 +1,4 @@
+docker compose run --rm --no-deps -v ./samples:/samples:ro api python scripts/run-samples.py --samples /samples
 | Sample | Workspace | Expected | Actual | |
 | --- | --- | --- | --- | --- |
 | image-landscape | ws_verified | published | published | ok |

@@ -24,40 +24,40 @@
   "unsafe_published": 0,
   "still_pending": 0,
   "provider": {
-    "requests_per_upload": 1.035,
+    "requests_per_upload": 1.05,
     "scorings_per_upload": 1.0,
     "max_scorings_for_one_media": 1,
     "billed_frames": 1511,
     "spend_usd": 6.044,
     "spend_if_every_frame_sent_usd": 48.24
   },
-  "oldest_waiting_job_age_seconds": 11.0,
+  "oldest_waiting_job_age_seconds": 27.6,
   "image_seconds_to_first_decision": {
     "submitted_during_outage": {
       "count": 38,
       "p50": 1.1,
-      "p95": 10.8,
+      "p95": 11.3,
       "max": 11.4
     },
     "submitted_after_outage": {
       "count": 20,
-      "p50": 0.4,
-      "p95": 0.4,
-      "max": 0.9
+      "p50": 0.5,
+      "p95": 0.7,
+      "max": 1.0
     }
   },
   "image_seconds_to_published": {
     "submitted_during_outage": {
       "count": 38,
-      "p50": 12.4,
-      "p95": 20.4,
-      "max": 21.4
+      "p50": 16.6,
+      "p95": 25.7,
+      "max": 26.2
     },
     "submitted_after_outage": {
       "count": 20,
-      "p50": 0.4,
-      "p95": 1.9,
-      "max": 2.4
+      "p50": 1.8,
+      "p95": 6.6,
+      "max": 7.2
     }
   }
 }
