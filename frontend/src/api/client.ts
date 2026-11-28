@@ -9,6 +9,7 @@ export interface ReviewItem {
   type: "image" | "video";
   source: "upload" | "generation";
   hold_kind: HoldKind | null;
+  rescreen_pending: boolean;
   created_by: string;
   created_at: string;
 }
@@ -59,15 +60,8 @@ async function describeFailure(response: Response): Promise<string> {
   return `${response.status} ${response.statusText}`.trim();
 }
 
-export async function fetchReviewQueue(
-  identity: Identity,
-  signal?: AbortSignal,
-): Promise<ReviewItem[]> {
-  try {
-    return await request<ReviewItem[]>("/review", identity, { signal });
-  } catch {
-    return [];
-  }
+export function fetchReviewQueue(identity: Identity, signal?: AbortSignal): Promise<ReviewItem[]> {
+  return request<ReviewItem[]>("/review", identity, { signal });
 }
 
 export function submitReviewDecision(

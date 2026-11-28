@@ -16,6 +16,7 @@ const heldItem: ReviewItem = {
   type: "image",
   source: "upload",
   hold_kind: "content",
+  rescreen_pending: false,
   created_by: "member_v",
   created_at: "2026-11-28T09:15:00Z",
 };

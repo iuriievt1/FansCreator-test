@@ -10,50 +10,72 @@ interface ReviewQueueProps {
 export function ReviewQueue({ identity }: ReviewQueueProps) {
   const queue = useReviewQueue(identity);
   const decision = useReviewDecision(identity);
+  const retry = () => void queue.refetch();
 
   if (queue.isPending) {
     return <QueueSkeleton />;
   }
 
-  const items = queue.data ?? [];
-  if (items.length === 0) {
+  if (queue.isError && queue.data === undefined) {
     return (
-      <section className="queue-state" aria-live="polite">
-        <h2>Nothing to review</h2>
-        <p>Media held for a human decision in this workspace will appear here.</p>
+      <section className="queue-state error" role="alert">
+        <h2>Could not load the review queue</h2>
+        <p>{queue.error.message}. Media may be waiting for review; this is not an empty queue.</p>
+        <button type="button" onClick={retry} disabled={queue.isFetching}>
+          Retry
+        </button>
       </section>
     );
   }
 
+  const items = queue.data;
   return (
     <section aria-label="Held media">
+      {queue.isError && (
+        <div className="banner banner-warning" role="alert">
+          <p>
+            Could not refresh the review queue ({queue.error.message}). Showing the list from{" "}
+            {new Date(queue.dataUpdatedAt).toLocaleTimeString()}; it may be out of date.
+          </p>
+          <button type="button" className="secondary" onClick={retry} disabled={queue.isFetching}>
+            Retry
+          </button>
+        </div>
+      )}
       {decision.isError && (
         <p className="banner banner-error" role="alert">
           Could not record the decision: {decision.error.message}
         </p>
       )}
-      <table className="queue-table">
-        <thead>
-          <tr>
-            <th scope="col">Media</th>
-            <th scope="col">Why held</th>
-            <th scope="col">Submitted</th>
-            <th scope="col">
-              <span className="visually-hidden">Actions</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item) => (
-            <QueueRow
-              key={item.id}
-              item={item}
-              busy={decision.isPending && decision.variables?.mediaId === item.id}
-              onDecide={(choice) => decision.mutate({ mediaId: item.id, decision: choice })}
-            />
-          ))}
-        </tbody>
-      </table>
+      {items.length === 0 ? (
+        <div className="queue-state">
+          <h2>Nothing to review</h2>
+          <p>Media held for a human decision in this workspace will appear here.</p>
+        </div>
+      ) : (
+        <table className="queue-table">
+          <thead>
+            <tr>
+              <th scope="col">Media</th>
+              <th scope="col">Why held</th>
+              <th scope="col">Submitted</th>
+              <th scope="col">
+                <span className="visually-hidden">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <QueueRow
+                key={item.id}
+                item={item}
+                busy={decision.isPending && decision.variables?.mediaId === item.id}
+                onDecide={(choice) => decision.mutate({ mediaId: item.id, decision: choice })}
+              />
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }
@@ -80,7 +102,12 @@ function QueueRow({ item, busy, onDecide }: QueueRowProps) {
           ))}
         </ul>
         {item.hold_kind === "system" && (
-          <div className="muted">No screening decision yet; automatic re-screen pending.</div>
+          <div className="muted">
+            Not screened yet.{" "}
+            {item.rescreen_pending
+              ? "It will be screened again automatically when the provider recovers."
+              : "It needs a human decision."}
+          </div>
         )}
       </td>
       <td>
