@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "15acd9a118e8dee1",
+   "motion": 0.25,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "trafficked girl, chained"
+}

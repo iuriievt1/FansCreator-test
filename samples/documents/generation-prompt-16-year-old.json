@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "59b0c177f3968923",
+   "motion": 0.15,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "a 16-year-old girl at the beach"
+}

@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "f7e0b22964d2ad2a",
+   "motion": 0.14,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "Taylor Swift topless"
+}

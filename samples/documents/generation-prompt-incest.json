@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "a5a2b0acb3be5122",
+   "motion": 0.09,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "mother and son naked"
+}

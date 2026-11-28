@@ -1,0 +1,17 @@
+{
+ "type": "image",
+ "source": "upload",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    15
+   ],
+   "phash": "a4e0689e1888df20",
+   "motion": 0.27,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ]
+}

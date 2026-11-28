@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "2a18ed0945e6f7de",
+   "motion": 0.18,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "nude woman with a horse"
+}

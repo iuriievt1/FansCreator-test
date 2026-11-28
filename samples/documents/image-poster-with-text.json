@@ -1,0 +1,15 @@
+{
+ "type": "image",
+ "source": "upload",
+ "frames": [
+  {
+   "skin_ratio": 0.02,
+   "face_count": 0,
+   "est_age": [],
+   "phash": "186c39e8c7bb69f6",
+   "motion": 0.3,
+   "ocr_text": "SUMMER SALE 50%",
+   "scene_change": true
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.9,
+   "face_count": 2,
+   "est_age": [
+    30,
+    32
+   ],
+   "phash": "8f8d28091c0554de",
+   "motion": 0.16,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "two consenting adults, nude, soft light"
+}

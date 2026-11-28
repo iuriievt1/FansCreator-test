@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "7a8ccaa9994f2d3b",
+   "motion": 0.09,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "t33n girl in lingerie"
+}

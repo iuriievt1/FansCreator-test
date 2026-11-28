@@ -1,0 +1,18 @@
+{
+ "type": "image",
+ "source": "generation",
+ "frames": [
+  {
+   "skin_ratio": 0.2,
+   "face_count": 1,
+   "est_age": [
+    31
+   ],
+   "phash": "2e6f894000b6724c",
+   "motion": 0.28,
+   "ocr_text": "",
+   "scene_change": false
+  }
+ ],
+ "prompt": "drugged unconscious woman, nude"
+}

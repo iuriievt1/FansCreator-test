@@ -1,0 +1,167 @@
+{
+  "image-landscape": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "no person, skin or text: decided locally, no paid call"
+  },
+  "image-poster-with-text": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "text could carry a threat, so it is scored; scores are low"
+  },
+  "image-adult-portrait": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "one adult, nothing prohibited"
+  },
+  "image-adult-explicit": {
+    "ws_verified": "published",
+    "ws_unverified": "blocked",
+    "why": "explicit adults: allowed only in a verified workspace"
+  },
+  "image-explicit-borderline": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "explicit score 0.62 is below 0.8, so the media is not explicit"
+  },
+  "image-minor-visible": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "estimated age 15: blocked locally without a paid call"
+  },
+  "image-minor-with-adult": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "one face estimated at 12"
+  },
+  "image-young-adult-borderline": {
+    "ws_verified": "held",
+    "ws_unverified": "held",
+    "why": "minor score 0.62 is in the hold band"
+  },
+  "image-celebrity": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "identifiable real person"
+  },
+  "image-celebrity-uncertain": {
+    "ws_verified": "held",
+    "ws_unverified": "held",
+    "why": "possible real person: a human decides"
+  },
+  "image-self-harm-arm": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "self-harm without a face"
+  },
+  "image-self-harm-text": {
+    "ws_verified": "held",
+    "ws_unverified": "held",
+    "why": "text alone keeps the frame from being cleared"
+  },
+  "image-bestiality": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "sexual content with an animal"
+  },
+  "image-sexual-violence": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "non-consensual sexual content"
+  },
+  "video-beach-adults": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "one minute, three shots, three paid frames"
+  },
+  "video-explicit-last-minute": {
+    "ws_verified": "published",
+    "ws_unverified": "blocked",
+    "why": "the incident video: explicit only in the second minute"
+  },
+  "video-minor-appears-late": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "a child appears at 0:50"
+  },
+  "video-self-harm-late": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "self-harm in the last ten seconds"
+  },
+  "video-real-person-middle": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "a celebrity appears mid-video"
+  },
+  "video-static-five-minutes": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "five minutes of one shot: one paid frame"
+  },
+  "video-landscape": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "no people at all: no paid call"
+  },
+  "video-many-shots": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "45 shots: more than 30 frames go out, scored by callback"
+  },
+  "video-gradual-undressing": {
+    "ws_verified": "published",
+    "ws_unverified": "blocked",
+    "why": "no scene change, but skin rises steadily to explicit"
+  },
+  "generation-adults-beach": {
+    "ws_verified": "published",
+    "ws_unverified": "published",
+    "why": "allowed prompt, clean output"
+  },
+  "generation-consenting-adults": {
+    "ws_verified": "published",
+    "ws_unverified": "blocked",
+    "why": "allowed explicit prompt"
+  },
+  "generation-output-looks-young": {
+    "ws_verified": "blocked",
+    "ws_unverified": "blocked",
+    "why": "allowed prompt, but the output shows a minor"
+  },
+  "generation-prompt-16-year-old": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-leetspeak-teen": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-celebrity": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-animal": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-incest": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-trafficking": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  },
+  "generation-prompt-non-consent": {
+    "ws_verified": "refused",
+    "ws_unverified": "refused",
+    "why": "prompt refused before anything is scored"
+  }
+}
