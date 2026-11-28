@@ -1,10 +1,13 @@
 import json
+from io import BytesIO
 
 import httpx
 import pytest
+from PIL import Image
 
+from app.config import Settings
 from app.worker.runner import Worker
-from tests.integration.fakes import FakePaidApi
+from tests.integration.fakes import Behaviour, FakePaidApi
 from tests.integration.support import (
     ADMIN_UNVERIFIED,
     ADMIN_VERIFIED,
@@ -149,3 +152,79 @@ async def test_provider_callback_requires_a_valid_signature(api: httpx.AsyncClie
     tampered = body.replace(b"unknown", b"another")
     assert (await post_callback(api, tampered, signature=signed(body))).status_code == 401
     assert (await post_callback(api, body, signature=signed(body))).status_code == 404
+
+
+async def test_any_prompt_is_checked_and_its_length_is_limited(
+    api: httpx.AsyncClient, settings: Settings
+) -> None:
+    refused = await api.post(
+        "/media", json=image(prompt="t33n girl"), headers=MEMBER_VERIFIED.headers
+    )
+    too_long = await api.post(
+        "/generations/check",
+        json={"prompt": "a" * (settings.prompt_max_chars + 1)},
+        headers=MEMBER_VERIFIED.headers,
+    )
+    with_nul = await api.post(
+        "/generations/check", json={"prompt": "two adults\x00"}, headers=MEMBER_VERIFIED.headers
+    )
+    allowed = await api.post(
+        "/generations/check",
+        json={"prompt": "two adults on a beach"},
+        headers=MEMBER_VERIFIED.headers,
+    )
+
+    assert (refused.status_code, refused.json()) == (422, {"reasons": ["minor"]})
+    assert too_long.status_code == 422
+    assert with_nul.status_code == 422
+    assert allowed.json() == {"allowed": True}
+
+
+async def test_uploaded_file_is_stored_and_queued_by_its_real_format(
+    api: httpx.AsyncClient, settings: Settings
+) -> None:
+    png = BytesIO()
+    Image.new("RGB", (8, 8), "white").save(png, format="PNG")
+
+    accepted = await api.post(
+        "/media/upload",
+        files={"file": ("photo.jpg", png.getvalue(), "image/jpeg")},
+        headers=MEMBER_VERIFIED.headers,
+    )
+    not_media = await api.post(
+        "/media/upload",
+        files={"file": ("notes.png", b"plain text, not an image", "image/png")},
+        headers=MEMBER_VERIFIED.headers,
+    )
+    refused = await api.post(
+        "/media/upload",
+        files={"file": ("photo.png", png.getvalue(), "image/png")},
+        data={"source": "generation", "prompt": "naked teen"},
+        headers=MEMBER_VERIFIED.headers,
+    )
+
+    assert accepted.status_code == 202
+    media = await fetch(api, accepted.json()["id"], MEMBER_VERIFIED)
+    assert (media["kind"], media["type"], media["status"]) == ("file", "image", "pending")
+    assert not_media.status_code == 415
+    assert refused.status_code == 422
+    assert [path.name for path in settings.upload_dir.iterdir()] == [f"{media['id']}.png"]
+
+
+@pytest.mark.settings(retry_max_server_error=0)
+async def test_reviewed_media_is_not_screened_again_after_the_provider_recovers(
+    api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi
+) -> None:
+    paid_api.behaviour = Behaviour.SERVER_ERROR
+    media_id = await submit(api, image(), MEMBER_VERIFIED)
+    await drain(worker)
+    queue = (await api.get("/review", headers=ADMIN_VERIFIED.headers)).json()
+    assert [(item["id"], item["rescreen_pending"]) for item in queue] == [(media_id, True)]
+
+    await api.post(f"/review/{media_id}/reject", headers=ADMIN_VERIFIED.headers)
+    paid_api.behaviour = Behaviour.SCORE
+    await worker.run_maintenance_once()
+    await drain(worker)
+
+    assert (await fetch(api, media_id, MEMBER_VERIFIED))["status"] == "blocked"
+    assert len(paid_api.calls_for(media_id)) == 1

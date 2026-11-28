@@ -1,12 +1,8 @@
 from typing import Any
 
+from app.providers.base import FrameScores
 from app.screening.decision import Action
-from app.screening.triage import (
-    TriagePolicy,
-    phash_distance,
-    triage_pixel_frames,
-    triage_signal_frames,
-)
+from app.screening.triage import TriagePlan, TriagePolicy, phash_distance, triage_signal_frames
 
 POLICY = TriagePolicy(
     adult_age=18,
@@ -92,13 +88,29 @@ def test_every_frame_is_either_cleared_or_mapped_to_a_scored_frame() -> None:
     assert plan.cleared | set(plan.scored_as) == set(range(len(frames)))
 
 
-def test_pixel_frames_are_grouped_by_shot() -> None:
-    phashes = [SHOT, flip_bits(SHOT, 3), OTHER_SHOT, flip_bits(OTHER_SHOT, 1), SHOT]
+def test_cleared_frames_and_frames_of_a_scored_shot_count_as_covered() -> None:
+    frames = [frame(face_count=0, est_age=[], skin_ratio=0.0)] * 3 + [frame()] * 5
 
-    plan = triage_pixel_frames(phashes, POLICY)
+    plan = triage_signal_frames(frames, POLICY)
 
-    assert plan.representatives == (0, 2, 4)
-    assert plan.findings == ()
+    assert plan.frames_covered(set()) == 3
+    assert plan.frames_covered({3}) == 8
+
+
+def test_every_sampled_file_frame_is_scored_on_its_own() -> None:
+    plan = TriagePlan.every_frame(3)
+
+    assert plan.representatives == (0, 1, 2)
+    assert plan.frames_covered({0, 2}) == 2
+
+
+def test_faces_counted_by_the_provider_take_precedence() -> None:
+    plan = TriagePlan.every_frame(2)
+    scored = {0: FrameScores(index=0, scores={"explicit": 0.1}, face_count=2)}
+
+    evidence = plan.evidence(scored, face_counts=[None, None])
+
+    assert [(item.index, item.face_count) for item in evidence] == [(0, 2)]
 
 
 def test_phash_distance_is_none_for_incomparable_hashes() -> None:

@@ -1,4 +1,6 @@
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 
 import structlog
@@ -10,13 +12,14 @@ from app.providers.base import ErrorClass
 logger = structlog.get_logger(__name__)
 
 BREAKER_ERRORS = frozenset({ErrorClass.TIMEOUT, ErrorClass.SERVER_ERROR, ErrorClass.MALFORMED})
-MILLISECONDS = 1000
+MS_PER_SECOND = 1000
 
 
 class GateState(StrEnum):
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"
+    PROBING = "probing"
 
 
 class Refusal(StrEnum):
@@ -27,59 +30,54 @@ class Refusal(StrEnum):
 @dataclass(frozen=True)
 class GateDecision:
     allowed: bool
+    probe: bool = False
     refusal: Refusal | None = None
     retry_after: float | None = None
 
 
-ALLOWED = GateDecision(allowed=True)
-
-
 class ProviderGate:
-    """Circuit breaker and rate-limit pause for one provider, shared by every worker through Redis.
-
-    After `failure_threshold` timeouts, 5xx or malformed answers inside the failure window the
-    breaker opens and no call is made for `cooldown`. Then a single probe call is let through:
-    success closes the breaker, failure opens it again. A 429 pauses all calls for Retry-After.
-    """
-
-    def __init__(
-        self,
-        redis: Redis,
-        provider: str,
-        *,
-        failure_threshold: int,
-        failure_window_seconds: float,
-        cooldown_seconds: float,
-    ) -> None:
+    def __init__(self, redis: Redis, provider: str, settings: Settings) -> None:
         self._redis = redis
         self._provider = provider
-        self._failure_threshold = failure_threshold
-        self._failure_window_ms = round(failure_window_seconds * MILLISECONDS)
-        self._cooldown_ms = round(cooldown_seconds * MILLISECONDS)
+        self._failure_threshold = settings.breaker_failure_threshold
+        self._failure_window_ms = round(settings.breaker_failure_window_seconds * MS_PER_SECOND)
+        self._cooldown_ms = round(settings.breaker_cooldown_seconds * MS_PER_SECOND)
+        self._probe_ms = round(settings.breaker_probe_seconds * MS_PER_SECOND)
         prefix = f"moderation:provider:{provider}"
         self._failures_key = f"{prefix}:failures"
         self._tripped_key = f"{prefix}:tripped"
         self._open_key = f"{prefix}:open"
         self._probe_key = f"{prefix}:probe"
         self._paused_key = f"{prefix}:paused"
+        self._last_success_key = f"{prefix}:last-success"
 
     async def acquire(self) -> GateDecision:
         paused_ms = await self._redis.pttl(self._paused_key)
         if paused_ms > 0:
-            return GateDecision(False, Refusal.RATE_LIMITED, paused_ms / MILLISECONDS)
+            return GateDecision(
+                False, refusal=Refusal.RATE_LIMITED, retry_after=paused_ms / MS_PER_SECOND
+            )
         if not await self._redis.exists(self._tripped_key):
-            return ALLOWED
+            return GateDecision(True)
         open_ms = await self._redis.pttl(self._open_key)
         if open_ms > 0:
-            return GateDecision(False, Refusal.BREAKER_OPEN, open_ms / MILLISECONDS)
-        if await self._redis.set(self._probe_key, 1, nx=True, px=self._cooldown_ms):
+            return GateDecision(
+                False, refusal=Refusal.BREAKER_OPEN, retry_after=open_ms / MS_PER_SECOND
+            )
+        if await self._redis.set(self._probe_key, 1, nx=True, px=self._probe_ms):
             logger.info("breaker.probe", provider=self._provider)
-            return ALLOWED
-        return GateDecision(False, Refusal.BREAKER_OPEN, self._cooldown_ms / MILLISECONDS)
+            return GateDecision(True, probe=True)
+        return GateDecision(False, refusal=Refusal.BREAKER_OPEN)
+
+    async def release_probe(self) -> None:
+        await self._redis.delete(self._probe_key)
 
     async def record_success(self) -> None:
-        was_tripped = await self._redis.delete(self._tripped_key, self._open_key, self._probe_key)
-        await self._redis.delete(self._failures_key)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.delete(self._tripped_key, self._open_key, self._probe_key)
+            pipe.delete(self._failures_key)
+            pipe.set(self._last_success_key, time.time())
+            was_tripped, *_ = await pipe.execute()
         if was_tripped:
             logger.info("breaker.closed", provider=self._provider)
 
@@ -89,15 +87,16 @@ class ProviderGate:
         if await self._redis.exists(self._tripped_key):
             await self._open(reason="probe failed")
             return
-        failures = await self._redis.incr(self._failures_key)
-        if failures == 1:
-            await self._redis.pexpire(self._failures_key, self._failure_window_ms)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.incr(self._failures_key)
+            pipe.pexpire(self._failures_key, self._failure_window_ms, nx=True)
+            failures, _ = await pipe.execute()
         if failures >= self._failure_threshold:
             await self._redis.set(self._tripped_key, 1)
             await self._open(reason=f"{failures} failures in the window")
 
     async def pause(self, seconds: float) -> None:
-        await self._redis.set(self._paused_key, 1, px=max(1, round(seconds * MILLISECONDS)))
+        await self._redis.set(self._paused_key, 1, px=max(1, round(seconds * MS_PER_SECOND)))
         logger.warning("provider.paused", provider=self._provider, seconds=seconds)
 
     async def state(self) -> GateState:
@@ -105,7 +104,13 @@ class ProviderGate:
             return GateState.CLOSED
         if await self._redis.exists(self._open_key):
             return GateState.OPEN
+        if await self._redis.exists(self._probe_key):
+            return GateState.PROBING
         return GateState.HALF_OPEN
+
+    async def last_success_at(self) -> datetime | None:
+        value = await self._redis.get(self._last_success_key)
+        return None if value is None else datetime.fromtimestamp(float(value), UTC)
 
     async def _open(self, *, reason: str) -> None:
         async with self._redis.pipeline(transaction=True) as pipe:
@@ -116,7 +121,7 @@ class ProviderGate:
             "breaker.opened",
             provider=self._provider,
             reason=reason,
-            cooldown_seconds=self._cooldown_ms / MILLISECONDS,
+            cooldown_seconds=self._cooldown_ms / MS_PER_SECOND,
         )
 
 
@@ -128,11 +133,5 @@ class ProviderGates:
 
     def for_provider(self, provider: str) -> ProviderGate:
         if provider not in self._gates:
-            self._gates[provider] = ProviderGate(
-                self._redis,
-                provider,
-                failure_threshold=self._settings.breaker_failure_threshold,
-                failure_window_seconds=self._settings.breaker_failure_window_seconds,
-                cooldown_seconds=self._settings.breaker_cooldown_seconds,
-            )
+            self._gates[provider] = ProviderGate(self._redis, provider, self._settings)
         return self._gates[provider]

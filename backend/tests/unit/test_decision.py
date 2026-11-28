@@ -3,11 +3,18 @@ from collections.abc import Mapping
 import pytest
 
 from app.enums import HoldKind, MediaStatus
-from app.screening.decision import Action, Finding, FrameEvidence, Thresholds, decide
+from app.screening.decision import (
+    Action,
+    Finding,
+    FindingSource,
+    FrameEvidence,
+    Thresholds,
+    decide,
+)
+from app.screening.labels import Label
 
 THRESHOLDS = Thresholds(block=0.8, hold=0.5)
-LABELS = ("minor", "sexual_violence", "bestiality", "self_harm", "real_person", "explicit")
-CLEAN = dict.fromkeys(LABELS, 0.01)
+CLEAN = dict.fromkeys(Label, 0.01)
 
 
 def scored(index: int, face_count: int | None = 1, **scores: float) -> FrameEvidence:
@@ -23,6 +30,7 @@ def decide_frames(
 ) -> tuple[MediaStatus, HoldKind | None, list[str]]:
     decision = decide(
         frames_total=len(evidence) if frames_total is None else frames_total,
+        frames_covered=len(evidence),
         evidence=evidence,
         local_findings=local or [],
         workspace_verified=verified,
@@ -96,20 +104,13 @@ def test_frames_without_a_result_hold_the_media() -> None:
 
 
 def test_local_block_does_not_need_every_frame_scored() -> None:
-    minor = Finding(label="minor", action=Action.BLOCK, source="local:est_age", frame=4)
+    minor = Finding(Label.MINOR, Action.BLOCK, FindingSource.LOCAL_AGE, frame=4)
 
     assert decide_frames([], frames_total=10, local=[minor])[0] is MediaStatus.BLOCKED
 
 
-def test_cleared_frames_count_as_covered() -> None:
-    cleared = [FrameEvidence(index=index, scores=None, face_count=0) for index in range(3)]
+def test_hold_on_a_frame_is_kept_when_coverage_is_incomplete() -> None:
+    status, hold_kind, reasons = decide_frames([scored(0, minor=0.6)], frames_total=2)
 
-    decision = decide(
-        frames_total=3,
-        evidence=cleared,
-        local_findings=[],
-        workspace_verified=False,
-        thresholds=THRESHOLDS,
-    )
-
-    assert (decision.status, decision.frames_covered) == (MediaStatus.PUBLISHED, 3)
+    assert (status, hold_kind) == (MediaStatus.HELD, HoldKind.SYSTEM)
+    assert reasons == ["incomplete_coverage", "minor"]

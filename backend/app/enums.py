@@ -48,6 +48,13 @@ class ProviderCallState(StrEnum):
     FAILED = "failed"
 
 
+UNFINISHED_JOB_STATES = (
+    JobState.QUEUED,
+    JobState.RUNNING,
+    JobState.WAITING_CALLBACK,
+    JobState.PARKED,
+)
+
 LIVE_PROVIDER_CALL_STATES = (
     ProviderCallState.IN_FLIGHT,
     ProviderCallState.ACCEPTED,

@@ -89,7 +89,7 @@ class Membership(Base):
 class Media(Base):
     __tablename__ = "media"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
     created_by: Mapped[str] = mapped_column(String(64))
     kind: Mapped[MediaKind] = mapped_column(string_enum(MediaKind))
@@ -98,7 +98,6 @@ class Media(Base):
     prompt: Mapped[str | None] = mapped_column(Text)
     frames: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     file_path: Mapped[str | None] = mapped_column(Text)
-    content_type: Mapped[str | None] = mapped_column(String(100))
     status: Mapped[MediaStatus] = mapped_column(string_enum(MediaStatus))
     hold_kind: Mapped[HoldKind | None] = mapped_column(string_enum(HoldKind))
     reasons: Mapped[list[str]] = mapped_column(
@@ -133,7 +132,6 @@ class ScreeningJob(Base):
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
     state: Mapped[JobState] = mapped_column(string_enum(JobState))
     run_after: Mapped[datetime] = mapped_column(server_default=func.now())
-    queued_at: Mapped[datetime] = mapped_column(server_default=func.now())
     lease_token: Mapped[str | None] = mapped_column(String(36))
     lease_expires_at: Mapped[datetime | None]
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
@@ -154,6 +152,17 @@ class ScreeningJob(Base):
             postgresql_where=text("state = 'queued'"),
         ),
         Index(
+            "ix_screening_jobs_workspace_ready",
+            "workspace_id",
+            "run_after",
+            postgresql_where=text("state = 'queued'"),
+        ),
+        Index(
+            "ix_screening_jobs_workspace_running",
+            "workspace_id",
+            postgresql_where=text("state = 'running'"),
+        ),
+        Index(
             "ix_screening_jobs_leased",
             "lease_expires_at",
             postgresql_where=text("state = 'running'"),
@@ -170,7 +179,7 @@ class ScreeningJob(Base):
 class ProviderCall(Base):
     __tablename__ = "provider_calls"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
     media_id: Mapped[str] = mapped_column(ForeignKey("media.id", ondelete="CASCADE"))
     job_id: Mapped[str] = mapped_column(ForeignKey("screening_jobs.id", ondelete="CASCADE"))
     provider: Mapped[str] = mapped_column(String(32))
@@ -188,6 +197,12 @@ class ProviderCall(Base):
 
     __table_args__ = (
         Index(None, "media_id", "provider", "created_at"),
+        Index(None, "job_id"),
+        Index(
+            "ix_provider_calls_in_flight_owner",
+            "owner_token",
+            postgresql_where=text("state = 'in_flight'"),
+        ),
         Index(
             "uq_provider_calls_one_live_call",
             "media_id",

@@ -19,5 +19,3 @@ PROHIBITED_LABELS = frozenset(
         Label.REAL_PERSON,
     }
 )
-
-ALL_LABELS = PROHIBITED_LABELS | {Label.EXPLICIT}

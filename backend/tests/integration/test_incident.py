@@ -1,6 +1,5 @@
-"""One test per symptom of the provider-outage incident."""
-
 import asyncio
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
@@ -106,9 +105,8 @@ async def test_redelivered_job_does_not_score_again_while_first_attempt_is_runni
 async def test_failed_review_queue_request_is_an_error_not_an_empty_queue(
     app: FastAPI, api: httpx.AsyncClient
 ) -> None:
-    async def session_whose_queries_fail():
-        async with app.state.session_factory() as session:
-            yield QueryFailingSession(session)
+    async def session_whose_queries_fail() -> AsyncIterator[QueryFailingSession]:
+        yield QueryFailingSession()
 
     app.dependency_overrides[get_session] = session_whose_queries_fail
     try:
@@ -121,19 +119,5 @@ async def test_failed_review_queue_request_is_an_error_not_an_empty_queue(
 
 
 class QueryFailingSession:
-    """Lets identity lookups through and fails every query, like a database under overload."""
-
-    def __init__(self, session: object) -> None:
-        self._session = session
-
-    async def get(self, *args: object, **kwargs: object) -> object:
-        return await self._session.get(*args, **kwargs)  # type: ignore[attr-defined]
-
     async def execute(self, *args: object, **kwargs: object) -> object:
         raise OperationalError("SELECT", {}, ConnectionResetError("connection reset by peer"))
-
-    async def scalars(self, *args: object, **kwargs: object) -> object:
-        return await self.execute(*args, **kwargs)
-
-    async def scalar(self, *args: object, **kwargs: object) -> object:
-        return await self.execute(*args, **kwargs)

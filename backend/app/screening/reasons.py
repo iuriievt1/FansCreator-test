@@ -2,8 +2,6 @@ from enum import StrEnum
 
 
 class SystemReason(StrEnum):
-    """Why media is held when no screening decision could be made."""
-
     PROVIDER_TIMEOUT = "provider_timeout"
     PROVIDER_RATE_LIMITED = "provider_rate_limited"
     PROVIDER_UNAVAILABLE = "provider_unavailable"

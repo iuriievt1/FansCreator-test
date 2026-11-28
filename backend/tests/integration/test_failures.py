@@ -1,5 +1,6 @@
 import asyncio
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -7,12 +8,12 @@ from sqlalchemy import text
 
 from app.config import Settings
 from app.database import SessionFactory
+from app.worker import faults
 from app.worker.runner import Worker
 from tests.integration.fakes import Behaviour, FakePaidApi
 from tests.integration.support import (
     ADMIN_VERIFIED,
     MEMBER_VERIFIED,
-    TEST_SETTINGS,
     drain,
     fetch,
     frame,
@@ -48,7 +49,7 @@ async def test_each_provider_failure_has_its_own_retry_limit_and_then_holds(
 
     await drain(worker)
 
-    assert len(paid_api.calls_for(media_id)) == 1 + TEST_SETTINGS[retry_setting]
+    assert len(paid_api.calls_for(media_id)) == 1 + getattr(settings, retry_setting)
     media = await fetch(api, media_id, MEMBER_VERIFIED)
     assert media["status"] == "held"
     assert reason in media["reasons"]
@@ -56,7 +57,7 @@ async def test_each_provider_failure_has_its_own_retry_limit_and_then_holds(
     assert media_id in [item["id"] for item in review.json()]
 
 
-@pytest.mark.settings(breaker_failure_threshold=2, breaker_cooldown_seconds=0.2)
+@pytest.mark.settings(breaker_failure_threshold=2)
 async def test_media_held_during_outage_is_rescreened_when_provider_recovers(
     api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi, settings: Settings
 ) -> None:
@@ -124,8 +125,6 @@ async def test_worker_crash_after_scoring_reuses_the_result_instead_of_paying_ag
     session_factory: SessionFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.worker import faults
-
     def crash(status: int) -> None:
         raise SimulatedCrash(status)
 
@@ -168,3 +167,110 @@ async def test_media_decided_from_local_signals_never_reaches_the_paid_api(
     assert blocked["status"] == "blocked"
     assert "minor" in blocked["reasons"]
     assert paid_api.calls == []
+
+
+def callback_body(paid_api: FakePaidApi, media_id: str, frames: list[dict[str, Any]]) -> bytes:
+    scored = [{"index": index, **signals} for index, signals in enumerate(frames)]
+    return json.dumps(paid_api.score_body({"media_id": media_id, "frames": scored})).encode()
+
+
+async def test_callback_that_arrives_before_the_request_is_recorded_is_sent_again(
+    api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi
+) -> None:
+    paid_api.behaviour = Behaviour.ACCEPT_FOR_CALLBACK
+    paid_api.hold_responses()
+    signals = frame()
+    media_id = await submit(api, image(signals), MEMBER_VERIFIED)
+    attempt = asyncio.create_task(worker.process_next())
+    await paid_api.wait_for_calls(1)
+    body = callback_body(paid_api, media_id, [signals])
+
+    early = await post_callback(api, body, signature=signed(body))
+    paid_api.release_responses()
+    await attempt
+
+    assert early.status_code == 503
+    assert early.headers["Retry-After"]
+    resent = await post_callback(api, body, signature=signed(body))
+    assert resent.json()["status"] == "applied"
+    await drain(worker)
+    assert (await fetch(api, media_id, MEMBER_VERIFIED))["status"] == "published"
+
+
+async def test_malformed_callback_holds_the_media_without_another_paid_call(
+    api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi
+) -> None:
+    paid_api.behaviour = Behaviour.ACCEPT_FOR_CALLBACK
+    media_id = await submit(api, image(), MEMBER_VERIFIED)
+    await drain(worker)
+    body = json.dumps({"media_id": media_id, "frames": "unavailable"}).encode()
+
+    response = await post_callback(api, body, signature=signed(body))
+    await drain(worker)
+
+    assert response.status_code == 400
+    media = await fetch(api, media_id, MEMBER_VERIFIED)
+    assert media["status"] == "held"
+    assert media["reasons"] == ["provider_malformed_response"]
+    assert len(paid_api.calls_for(media_id)) == 1
+
+
+@pytest.mark.settings(provider_callback_deadline_seconds=0.05)
+async def test_missing_callback_is_requested_again_with_the_same_key_then_held(
+    api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi
+) -> None:
+    paid_api.behaviour = Behaviour.ACCEPT_FOR_CALLBACK
+    media_id = await submit(api, image(), MEMBER_VERIFIED)
+
+    for _ in range(2):
+        await drain(worker)
+        await asyncio.sleep(0.1)
+        await worker.run_maintenance_once()
+    await drain(worker)
+
+    calls = paid_api.calls_for(media_id)
+    assert len(calls) == 2
+    assert calls[0].idempotency_key == calls[1].idempotency_key
+    media = await fetch(api, media_id, MEMBER_VERIFIED)
+    assert (media["status"], media["reasons"]) == ("held", ["provider_timeout"])
+
+
+@pytest.mark.settings(job_max_attempts=2)
+async def test_job_that_keeps_coming_back_is_held_after_the_attempt_limit(
+    api: httpx.AsyncClient,
+    worker: Worker,
+    paid_api: FakePaidApi,
+    session_factory: SessionFactory,
+) -> None:
+    media_id = await submit(api, image(), MEMBER_VERIFIED)
+    async with session_factory() as session, session.begin():
+        await session.execute(text("UPDATE screening_jobs SET attempts = 2"))
+
+    await drain(worker)
+
+    media = await fetch(api, media_id, MEMBER_VERIFIED)
+    assert (media["status"], media["reasons"]) == ("held", ["screening_error"])
+    assert paid_api.calls == []
+
+
+@pytest.mark.settings(job_max_attempts=3, breaker_failure_threshold=1, breaker_cooldown_seconds=0.1)
+async def test_long_outage_does_not_use_up_the_attempt_limit(
+    api: httpx.AsyncClient, worker: Worker, paid_api: FakePaidApi, settings: Settings
+) -> None:
+    paid_api.behaviour = Behaviour.SERVER_ERROR
+    media_id = await submit(api, image(), MEMBER_VERIFIED)
+
+    async def outage_cycle() -> None:
+        await drain(worker)
+        await asyncio.sleep(settings.breaker_cooldown_seconds * 2)
+        await worker.run_maintenance_once()
+
+    for _ in range(6):
+        await outage_cycle()
+    probes = len(paid_api.calls_for(media_id))
+    paid_api.behaviour = Behaviour.SCORE
+    for _ in range(2):
+        await outage_cycle()
+
+    assert probes > settings.job_max_attempts
+    assert (await fetch(api, media_id, MEMBER_VERIFIED))["status"] == "published"

@@ -21,8 +21,7 @@ TruthTable = dict[str, dict[str, float]]
 
 
 def load_truth(path: str | None) -> TruthTable:
-    """Per-frame label scores keyed by phash, for content the raw signals cannot express."""
-    if not path or not Path(path).is_file():
+    if not path:
         return {}
     raw = json.loads(Path(path).read_text())
     return {

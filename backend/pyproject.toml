@@ -5,12 +5,11 @@ description = "Content moderation API and screening worker"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20",
+    "anyio>=4.12",
     "asyncpg>=0.32",
     "av>=19",
     "fastapi>=0.165",
     "httpx>=0.29",
-    "imagehash>=4.3.2",
-    "numpy>=2.5",
     "pillow>=12",
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
@@ -24,6 +23,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "numpy>=2.5",
     "pytest>=9.2",
     "pytest-asyncio>=1.5",
     "respx>=0.23",
@@ -47,6 +47,5 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF", "PT"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "RUF001"]
-"migrations/**" = ["E501"]
+"tests/**" = ["S101", "S105", "RUF001"]
 "scripts/**" = ["S311"]

@@ -12,4 +12,4 @@ def is_valid_signature(secret: str, body: bytes, header_value: str | None) -> bo
     if not header_value:
         return False
     received = header_value.strip().removeprefix(SIGNATURE_PREFIX).lower()
-    return hmac.compare_digest(received, sign(secret, body))
+    return hmac.compare_digest(received.encode(), sign(secret, body).encode())

@@ -1,32 +1,33 @@
-"""Burst of videos from one workspace, single images from the other, with a provider outage.
-
-Runs inside the compose network:
-    docker compose run --rm --no-deps api python scripts/workload.py --outage-mode timeout
-"""
-
 import argparse
 import asyncio
 import json
+import math
 import random
 import statistics
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
+from common import (
+    MEMBER_HEADERS,
+    POLL_SECONDS,
+    UNFINISHED,
+    UNVERIFIED_WORKSPACE,
+    VERIFIED_WORKSPACE,
+    add_service_arguments,
+)
 
-VERIFIED_MEMBER = {"X-User-Id": "member_v", "X-Workspace-Id": "ws_verified"}
-UNVERIFIED_MEMBER = {"X-User-Id": "member_u", "X-Workspace-Id": "ws_unverified"}
-UNFINISHED_JOB_STATES = ("queued", "running", "waiting_callback", "parked")
 PHASH_BITS = 64
+METRICS_POLL_SECONDS = 1.0
 
 
 @dataclass
 class Upload:
     media_id: str
     workspace: str
-    kind: str
     unsafe: bool
     submitted_at: float
     first_decision_at: float | None = None
@@ -37,7 +38,6 @@ class Upload:
 @dataclass
 class Observations:
     oldest_waiting_job_age_seconds: float = 0.0
-    queue_samples: list[dict[str, Any]] = field(default_factory=list)
 
 
 def scene_phashes(rng: random.Random, length: int) -> list[str]:
@@ -79,10 +79,8 @@ def image_document(rng: random.Random) -> dict[str, Any]:
     return {"type": "image", "source": "upload", "frames": [adult_frame(rng, phash, 0.25, True)]}
 
 
-async def submit(
-    client: httpx.AsyncClient, document: dict[str, Any], headers: dict[str, str]
-) -> str:
-    response = await client.post("/media", json=document, headers=headers)
+async def submit(client: httpx.AsyncClient, document: dict[str, Any], workspace: str) -> str:
+    response = await client.post("/media", json=document, headers=MEMBER_HEADERS[workspace])
     response.raise_for_status()
     return response.json()["id"]
 
@@ -103,8 +101,8 @@ async def run_burst(
 
     async def submit_one(document: dict[str, Any], unsafe: bool) -> Upload:
         async with limiter:
-            media_id = await submit(client, document, UNVERIFIED_MEMBER)
-        return Upload(media_id, "ws_unverified", "video", unsafe, time.monotonic() - started)
+            media_id = await submit(client, document, UNVERIFIED_WORKSPACE)
+        return Upload(media_id, UNVERIFIED_WORKSPACE, unsafe, time.monotonic() - started)
 
     return list(
         await asyncio.gather(
@@ -121,8 +119,8 @@ async def run_trickle(
     uploads: list[Upload],
 ) -> None:
     for _ in range(args.images):
-        media_id = await submit(client, image_document(rng), VERIFIED_MEMBER)
-        uploads.append(Upload(media_id, "ws_verified", "image", False, time.monotonic() - started))
+        media_id = await submit(client, image_document(rng), VERIFIED_WORKSPACE)
+        uploads.append(Upload(media_id, VERIFIED_WORKSPACE, False, time.monotonic() - started))
         await asyncio.sleep(args.image_interval)
 
 
@@ -147,18 +145,17 @@ async def track_images(
         for upload in images:
             if upload.published_at is not None:
                 continue
-            response = await client.get(f"/media/{upload.media_id}", headers=VERIFIED_MEMBER)
-            status = response.json()["status"]
+            status = await media_status(client, upload)
             now = time.monotonic() - started
             if status != "pending" and upload.first_decision_at is None:
                 upload.first_decision_at = now
             if status == "published":
                 upload.published_at = now
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(POLL_SECONDS)
 
 
 async def observe_queue(
-    client: httpx.AsyncClient, observations: Observations, started: float, done: asyncio.Event
+    client: httpx.AsyncClient, observations: Observations, done: asyncio.Event
 ) -> None:
     while not done.is_set():
         metrics = (await client.get("/ops/metrics")).json()
@@ -166,29 +163,30 @@ async def observe_queue(
         observations.oldest_waiting_job_age_seconds = max(
             observations.oldest_waiting_job_age_seconds, age
         )
-        observations.queue_samples.append(
-            {
-                "t": round(time.monotonic() - started, 1),
-                "oldest_age": round(age, 1),
-                "jobs": metrics["jobs_by_state"],
-            }
-        )
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(METRICS_POLL_SECONDS)
 
 
 async def wait_until_settled(client: httpx.AsyncClient) -> None:
     while True:
         jobs = (await client.get("/ops/metrics")).json()["jobs_by_state"]
-        if sum(jobs.get(state, 0) for state in UNFINISHED_JOB_STATES) == 0:
+        if sum(jobs.get(state, 0) for state in UNFINISHED) == 0:
             return
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(METRICS_POLL_SECONDS)
+
+
+async def media_status(client: httpx.AsyncClient, upload: Upload) -> str:
+    response = await client.get(
+        f"/media/{upload.media_id}", headers=MEMBER_HEADERS[upload.workspace]
+    )
+    response.raise_for_status()
+    return response.json()["status"]
 
 
 def latency_summary(values: list[float]) -> dict[str, float | int | None]:
     if not values:
         return {"count": 0, "p50": None, "p95": None, "max": None}
     ordered = sorted(values)
-    p95_index = max(0, round(0.95 * len(ordered)) - 1)
+    p95_index = math.ceil(0.95 * len(ordered)) - 1
     return {
         "count": len(ordered),
         "p50": round(statistics.median(ordered), 1),
@@ -210,7 +208,7 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
         images: list[Upload] = []
         done = asyncio.Event()
 
-        observer = asyncio.create_task(observe_queue(client, observations, started, done))
+        observer = asyncio.create_task(observe_queue(client, observations, done))
         tracker = asyncio.create_task(track_images(client, images, started, done))
         outage = asyncio.create_task(run_outage(provider, args, outage_window, started))
         videos, _ = await asyncio.gather(
@@ -229,10 +227,7 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
 
         uploads = videos + images
         for upload in uploads:
-            headers = UNVERIFIED_MEMBER if upload.workspace == "ws_unverified" else VERIFIED_MEMBER
-            upload.final_status = (
-                await client.get(f"/media/{upload.media_id}", headers=headers)
-            ).json()["status"]
+            upload.final_status = await media_status(client, upload)
         stats = (await provider.get("/_stats")).json()
         invoice = (await provider.get("/_invoice")).json()
 
@@ -293,9 +288,10 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--api-url", default="http://api:8000")
-    parser.add_argument("--provider-url", default="http://mock-provider:8001")
+    parser = argparse.ArgumentParser(
+        description="Video burst in one workspace, images in the other, with a provider outage."
+    )
+    add_service_arguments(parser)
     parser.add_argument("--videos", type=int, default=200)
     parser.add_argument("--video-frames", type=int, default=60)
     parser.add_argument("--unsafe-share", type=float, default=0.25)
@@ -307,7 +303,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--outage-seconds", type=float, default=20.0)
     parser.add_argument("--settle-timeout", type=float, default=180.0)
     parser.add_argument("--seed", type=int, default=20261128)
-    parser.add_argument("--output", help="also write the JSON report to this path")
+    parser.add_argument("--output", type=Path, help="also write the JSON report to this path")
     return parser.parse_args()
 
 
@@ -317,5 +313,4 @@ if __name__ == "__main__":
     rendered = json.dumps(report, indent=2)
     print(rendered)
     if arguments.output:
-        with open(arguments.output, "w") as handle:
-            handle.write(rendered + "\n")
+        arguments.output.write_text(rendered + "\n")

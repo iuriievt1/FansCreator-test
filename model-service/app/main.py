@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import sys
 import time
@@ -10,10 +9,12 @@ from typing import Annotated, Any
 import structlog
 from fastapi import FastAPI, File, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.classifiers import COVERED_LABELS, Classifiers
-from app.config import get_settings
+from app.config import Settings
+
+IMAGE_FORMATS = ["JPEG", "PNG"]
 
 logger = structlog.get_logger(__name__)
 
@@ -34,14 +35,13 @@ def configure_logging(level: str) -> None:
 
 
 def create_app() -> FastAPI:
-    settings = get_settings()
+    settings = Settings()
     configure_logging(settings.log_level)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         started = time.perf_counter()
         app.state.classifiers = await run_in_threadpool(Classifiers, settings)
-        app.state.inference_lock = asyncio.Lock()
         logger.info(
             "models.loaded",
             model_version=app.state.classifiers.version,
@@ -62,13 +62,13 @@ def create_app() -> FastAPI:
                 status.HTTP_413_CONTENT_TOO_LARGE,
                 f"at most {settings.max_frames_per_request} frames per request",
             )
-        images = [await read_image(upload, settings.max_image_bytes) for upload in files]
+        uploads = [await read_upload(upload, settings.max_image_bytes) for upload in files]
         classifiers: Classifiers = app.state.classifiers
-        async with app.state.inference_lock:
-            started = time.perf_counter()
-            results = await run_in_threadpool(classifiers.score, images)
-            elapsed = time.perf_counter() - started
-        logger.info("frames.scored", frames=len(images), seconds=round(elapsed, 3))
+        started = time.perf_counter()
+        results = await run_in_threadpool(lambda: classifiers.score(decode_all(uploads)))
+        logger.info(
+            "frames.scored", frames=len(results), seconds=round(time.perf_counter() - started, 3)
+        )
         return {
             "model_version": classifiers.version,
             "labels": list(COVERED_LABELS),
@@ -80,15 +80,21 @@ def create_app() -> FastAPI:
     return app
 
 
-async def read_image(upload: UploadFile, max_bytes: int) -> Image.Image:
+async def read_upload(upload: UploadFile, max_bytes: int) -> tuple[str, bytes]:
     data = await upload.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"{upload.filename} is too large")
-    try:
-        image = Image.open(BytesIO(data))
-        image.load()
-    except (UnidentifiedImageError, OSError) as error:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, f"{upload.filename} is not a readable image"
-        ) from error
-    return image.convert("RGB")
+    return upload.filename or "frame", data
+
+
+def decode_all(uploads: list[tuple[str, bytes]]) -> list[Image.Image]:
+    images = []
+    for name, data in uploads:
+        try:
+            with Image.open(BytesIO(data), formats=IMAGE_FORMATS) as image:
+                images.append(ImageOps.exif_transpose(image).convert("RGB"))
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, f"{name} is not a readable image"
+            ) from error
+    return images

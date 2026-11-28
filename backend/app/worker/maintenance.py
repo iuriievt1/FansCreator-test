@@ -1,28 +1,32 @@
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.config import Settings
 from app.database import SessionFactory
-from app.enums import JobState, ProviderCallState
-from app.models import Media, ProviderCall
+from app.enums import ProviderCallState
+from app.models import ProviderCall
+from app.providers.base import ErrorClass, ProviderError
 from app.providers.breaker import GateState, ProviderGates
+from app.providers.retry import RetryPolicy
 from app.queue import (
     WorkSignal,
     lock_overdue_callback_jobs,
     reclaim_expired_leases,
+    requeue_job,
     requeue_parked_jobs,
 )
-from app.screening.outcomes import hold_for_system, is_screenable
-from app.screening.reasons import SystemReason
+from app.screening.outcomes import fail_call, record_provider_failure
 
 logger = structlog.get_logger(__name__)
 
 PROBE_BATCH_SIZE = 1
+CALLBACK_OVERDUE = "no callback before the deadline"
 
 
 class Maintenance:
-    """Periodic upkeep that every worker runs; each step is safe to run concurrently."""
-
     def __init__(
         self,
         *,
@@ -37,6 +41,8 @@ class Maintenance:
         self._work_signal = work_signal
         self._gates = gates
         self._provider_names = provider_names
+        self._retry = RetryPolicy.from_settings(settings)
+        self._probe_wait = timedelta(seconds=settings.breaker_cooldown_seconds)
 
     async def run_once(self) -> None:
         woken = await self._reclaim_expired_leases()
@@ -54,11 +60,9 @@ class Maintenance:
         return len(reclaimed)
 
     async def _expire_overdue_callbacks(self) -> int:
-        requeued = 0
         async with self._session_factory() as session, session.begin():
-            for job in await lock_overdue_callback_jobs(
-                session, self._settings.recovery_batch_size
-            ):
+            jobs = await lock_overdue_callback_jobs(session, self._settings.recovery_batch_size)
+            for job in jobs:
                 call = await session.scalar(
                     select(ProviderCall)
                     .where(
@@ -69,33 +73,46 @@ class Maintenance:
                     )
                     .with_for_update()
                 )
-                job.callback_deadline = None
                 if call is None or call.state is ProviderCallState.SUCCEEDED:
-                    job.state = JobState.QUEUED
-                    job.run_after = func.now()
-                    requeued += 1
+                    requeue_job(job)
                     continue
-                call.state = ProviderCallState.FAILED
-                call.error_class = "callback_timeout"
-                call.error = "no callback before the deadline"
-                call.completed_at = func.now()
-                media = await session.get(Media, job.media_id, with_for_update=True)
-                if media is not None and is_screenable(media):
-                    hold_for_system(media, SystemReason.PROVIDER_TIMEOUT, error="callback overdue")
-                job.state = JobState.PARKED
-                job.parked_provider = call.provider
-                logger.warning("callback.overdue", job_id=job.id, media_id=job.media_id)
-        return requeued
+                error = ProviderError(ErrorClass.TIMEOUT, CALLBACK_OVERDUE)
+                fail_call(call, error)
+                step = await record_provider_failure(
+                    session, job, self._retry, error, call.provider
+                )
+                logger.warning(
+                    "callback.overdue",
+                    job_id=job.id,
+                    media_id=job.media_id,
+                    next_step=type(step).__name__,
+                )
+        return len(jobs)
 
     async def _rescreen_after_recovery(self, provider: str) -> int:
-        state = await self._gates.for_provider(provider).state()
-        if state is GateState.OPEN:
+        gate = self._gates.for_provider(provider)
+        state = await gate.state()
+        if state in (GateState.OPEN, GateState.PROBING):
             return 0
-        limit = (
-            self._settings.recovery_batch_size if state is GateState.CLOSED else PROBE_BATCH_SIZE
-        )
-        async with self._session_factory() as session, session.begin():
-            requeued = await requeue_parked_jobs(session, provider=provider, limit=limit)
+        requeued: list[dict[str, Any]] = []
+        last_success = await gate.last_success_at() if state is GateState.CLOSED else None
+        if last_success is not None:
+            requeued = await self._requeue_parked(
+                provider, last_success, self._settings.recovery_batch_size
+            )
+        if not requeued:
+            waited = self._probe_wait if state is GateState.CLOSED else timedelta(0)
+            requeued = await self._requeue_parked(
+                provider, datetime.now(UTC) - waited, PROBE_BATCH_SIZE
+            )
         for job in requeued:
             logger.info("job.rescreen_after_outage", provider=provider, breaker=state, **job)
         return len(requeued)
+
+    async def _requeue_parked(
+        self, provider: str, parked_before: datetime, limit: int
+    ) -> list[dict[str, Any]]:
+        async with self._session_factory() as session, session.begin():
+            return await requeue_parked_jobs(
+                session, provider=provider, parked_before=parked_before, limit=limit
+            )

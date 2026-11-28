@@ -1,28 +1,25 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import timedelta
-from typing import Protocol
 
 import structlog
-from sqlalchemy import func
 
 from app.config import Settings
 from app.database import SessionFactory
-from app.enums import JobState
-from app.models import Media
-from app.queue import ClaimedJob, WorkSignal, claim_next_job, extend_lease, lock_owned_job
-from app.screening.outcomes import hold_for_system, is_screenable
+from app.providers.retry import UNEXPECTED_ERROR, RetryPolicy
+from app.queue import (
+    ClaimedJob,
+    WorkSignal,
+    claim_next_job,
+    count_failure,
+    extend_lease,
+    lock_owned_job,
+)
+from app.screening.outcomes import follow_step
+from app.worker.handler import ScreeningHandler
 from app.worker.maintenance import Maintenance
-from app.worker.retry import UNEXPECTED_ERROR, GiveUp, RetryPolicy
 
 logger = structlog.get_logger(__name__)
-
-JOB_CONTEXT_KEYS = ("job_id", "media_id", "workspace_id", "attempt")
-
-
-class JobHandler(Protocol):
-    async def run(self, job: ClaimedJob) -> None: ...
 
 
 class Worker:
@@ -32,7 +29,7 @@ class Worker:
         settings: Settings,
         session_factory: SessionFactory,
         work_signal: WorkSignal,
-        handler: JobHandler,
+        handler: ScreeningHandler,
         maintenance: Maintenance,
     ) -> None:
         self._settings = settings
@@ -40,7 +37,7 @@ class Worker:
         self._work_signal = work_signal
         self._handler = handler
         self._maintenance = maintenance
-        self._retry = RetryPolicy(settings)
+        self._retry = RetryPolicy.from_settings(settings)
 
     async def run(self, stop: asyncio.Event) -> None:
         logger.info("worker.started", concurrency=self._settings.worker_concurrency)
@@ -59,18 +56,16 @@ class Worker:
             )
         if job is None:
             return False
-        structlog.contextvars.bind_contextvars(
+        with structlog.contextvars.bound_contextvars(
             job_id=job.id, media_id=job.media_id, workspace_id=job.workspace_id, attempt=job.attempt
-        )
-        try:
-            logger.info("job.claimed")
-            async with self._heartbeat(job):
-                await self._handler.run(job)
-        except Exception as error:
-            logger.exception("job.unexpected_error")
-            await self._after_unexpected_error(job, error)
-        finally:
-            structlog.contextvars.unbind_contextvars(*JOB_CONTEXT_KEYS)
+        ):
+            try:
+                logger.info("job.claimed")
+                async with self._heartbeat(job):
+                    await self._handler.run(job)
+            except Exception as error:
+                logger.exception("job.unexpected_error")
+                await self._after_unexpected_error(job, error)
         return True
 
     async def run_maintenance_once(self) -> None:
@@ -78,7 +73,6 @@ class Worker:
 
     @asynccontextmanager
     async def _heartbeat(self, job: ClaimedJob) -> AsyncIterator[None]:
-        """Keep the lease alive while this attempt works, so the job is not handed out twice."""
         task = asyncio.create_task(self._extend_lease_until_cancelled(job))
         try:
             yield
@@ -107,21 +101,10 @@ class Worker:
             owned = await lock_owned_job(session, job)
             if owned is None:
                 return
-            failures = owned.failure_counts.get(UNEXPECTED_ERROR, 0) + 1
-            owned.failure_counts = {**owned.failure_counts, UNEXPECTED_ERROR: failures}
+            failures = count_failure(owned, UNEXPECTED_ERROR)
             owned.last_error = repr(error)
-            owned.lease_token = None
-            owned.lease_expires_at = None
             step = self._retry.after_unexpected_error(failures)
-            if isinstance(step, GiveUp):
-                media = await session.get(Media, job.media_id, with_for_update=True)
-                if media is not None and is_screenable(media):
-                    hold_for_system(media, step.reason, error=repr(error))
-                owned.state = JobState.DONE
-                owned.finished_at = func.now()
-            else:
-                owned.state = JobState.QUEUED
-                owned.run_after = func.now() + timedelta(seconds=step.delay_seconds)
+            await follow_step(session, owned, step, provider=None)
         logger.warning(
             "job.after_unexpected_error", failures=failures, next_step=type(step).__name__
         )

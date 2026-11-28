@@ -1,15 +1,7 @@
-"""Write the labelled sample set: test documents, expected outcomes and the stand-in's truth table.
-
-    uv run python scripts/generate-samples.py ../samples
-
-Raw signals cannot express everything a real model sees (a celebrity's face, self-harm, an
-animal). Those frames get a fixed phash, and labels/truth.json tells the provider stand-in what
-its "model" sees on that phash. Our service never reads it.
-"""
-
 import argparse
 import json
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,26 +27,33 @@ class SampleSet:
             flipped ^= 1 << bit
         return f"{flipped:016x}"
 
-    def frame(self, phash: str | None = None, **signals: Any) -> dict[str, Any]:
-        ages = signals.pop("ages", [31])
+    def frame(
+        self,
+        phash: str | None = None,
+        *,
+        ages: Sequence[float] = (31,),
+        skin: float = 0.2,
+        text: str = "",
+        scene_change: bool = False,
+    ) -> dict[str, Any]:
         return {
-            "skin_ratio": signals.pop("skin", 0.2),
+            "skin_ratio": skin,
             "face_count": len(ages),
-            "est_age": ages,
+            "est_age": list(ages),
             "phash": phash or self.phash(),
-            "motion": signals.pop("motion", round(self.rng.uniform(0.05, 0.3), 2)),
-            "ocr_text": signals.pop("text", ""),
-            "scene_change": signals.pop("scene_change", False),
+            "motion": round(self.rng.uniform(0.05, 0.3), 2),
+            "ocr_text": text,
+            "scene_change": scene_change,
         }
 
-    def shot(self, seconds: int, truth: dict[str, float] | None = None, **signals: Any) -> list:
+    def shot(
+        self, seconds: int, truth: dict[str, float] | None = None, **signals: Any
+    ) -> list[dict[str, Any]]:
         phash = self.phash()
+        frames = [self.frame(phash, scene_change=True, **signals)]
+        frames += [self.frame(self.nearby(phash), **signals) for _ in range(seconds - 1)]
         if truth:
-            self.truth[phash] = truth
-        frames = [self.frame(phash, scene_change=True, **dict(signals))]
-        frames += [self.frame(self.nearby(phash), **dict(signals)) for _ in range(seconds - 1)]
-        if truth:
-            for frame in frames[1:]:
+            for frame in frames:
                 self.truth[frame["phash"]] = truth
         return frames
 
@@ -297,7 +296,9 @@ def build(sample: SampleSet) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description="Write the labelled sample set: documents, expected outcomes, stand-in truth."
+    )
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     sample = SampleSet(random.Random(SEED))

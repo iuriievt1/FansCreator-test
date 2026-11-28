@@ -1,10 +1,10 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.config import PAID_API_PROVIDER
+from app.config import ProviderName
 from app.providers.base import (
     AcceptedForLater,
     ErrorClass,
@@ -14,7 +14,7 @@ from app.providers.base import (
     Score,
     ScoredResult,
     ScoreRequest,
-    raise_for_provider_status,
+    post,
 )
 
 
@@ -60,9 +60,7 @@ def parse_scores(
 
 
 class PaidApiProvider:
-    """Client for the metered moderation API that scores test documents frame by frame."""
-
-    name = PAID_API_PROVIDER
+    name = ProviderName.PAID_API
     accepts = FrameKind.SIGNALS
 
     def __init__(
@@ -88,16 +86,12 @@ class PaidApiProvider:
             ],
             "callback_url": self._callback_url,
         }
-        try:
-            response = await self._client.post(
-                self._score_path,
-                json=body,
-                headers={"Idempotency-Key": request.idempotency_key},
-            )
-        except httpx.TimeoutException as exc:
-            raise ProviderError(ErrorClass.TIMEOUT, f"no answer in time: {exc!r}") from exc
-        except httpx.TransportError as exc:
-            raise ProviderError(ErrorClass.SERVER_ERROR, f"unreachable: {exc!r}") from exc
+        response = await post(
+            self._client,
+            self._score_path,
+            json=body,
+            headers={"Idempotency-Key": request.idempotency_key},
+        )
         return self._interpret(
             response, request.media_id, [frame.index for frame in request.frames]
         )
@@ -106,7 +100,7 @@ class PaidApiProvider:
         await self._client.aclose()
 
     @staticmethod
-    def _signals(signals: Any) -> dict[str, Any]:
+    def _signals(signals: Mapping[str, Any] | None) -> dict[str, Any]:
         if signals is None:
             raise ValueError("the paid API scores signal frames only")
         return dict(signals)
@@ -115,7 +109,6 @@ class PaidApiProvider:
     def _interpret(
         response: httpx.Response, media_id: str, frame_indices: Sequence[int]
     ) -> ScoredResult | AcceptedForLater:
-        raise_for_provider_status(response)
         status = response.status_code
         if status == httpx.codes.ACCEPTED:
             return AcceptedForLater(http_status=status, request_id=_optional_request_id(response))

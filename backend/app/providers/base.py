@@ -74,24 +74,27 @@ class AcceptedForLater:
     request_id: str | None = None
 
 
-def parse_retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
+class ModerationProvider(Protocol):
+    name: str
+    accepts: FrameKind
+
+    async def score(self, request: ScoreRequest) -> ScoredResult | AcceptedForLater: ...
+
+    async def aclose(self) -> None: ...
+
+
+async def post(client: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
     try:
-        seconds = float(value)
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            return None
-        seconds = (retry_at - datetime.now(UTC)).total_seconds()
-    if not math.isfinite(seconds):
-        return None
-    return max(seconds, 0.0)
+        response = await client.post(url, **kwargs)
+    except httpx.TimeoutException as exc:
+        raise ProviderError(ErrorClass.TIMEOUT, f"no answer in time: {exc!r}") from exc
+    except httpx.RequestError as exc:
+        raise ProviderError(ErrorClass.SERVER_ERROR, f"request failed: {exc!r}") from exc
+    raise_for_provider_status(response)
+    return response
 
 
 def raise_for_provider_status(response: httpx.Response) -> None:
-    """Map a non-success HTTP answer to the error class the retry policy acts on."""
     status = response.status_code
     if status in (httpx.codes.OK, httpx.codes.ACCEPTED):
         return
@@ -108,6 +111,24 @@ def raise_for_provider_status(response: httpx.Response) -> None:
         else ErrorClass.CLIENT_ERROR
     )
     raise ProviderError(error_class, f"HTTP {status}", http_status=status)
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=UTC)
+        seconds = (retry_at - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(seconds, 0.0)
 
 
 def frames_to_json(
@@ -131,12 +152,3 @@ def frames_from_json(data: Mapping[str, Any]) -> tuple[FrameScores, ...]:
         )
         for item in data["frames"]
     )
-
-
-class ModerationProvider(Protocol):
-    name: str
-    accepts: FrameKind
-
-    async def score(self, request: ScoreRequest) -> ScoredResult | AcceptedForLater: ...
-
-    async def aclose(self) -> None: ...

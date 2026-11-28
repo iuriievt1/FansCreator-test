@@ -1,14 +1,12 @@
 from collections.abc import Callable, Sequence
 
-from app.config import Settings
+from app.config import ProviderName, Settings
 from app.providers.base import FrameKind, ModerationProvider
 from app.providers.inference import InferenceProvider
 from app.providers.paid import PaidApiProvider
 
 
 class ProviderRegistry:
-    """Providers in the order configured; each media item goes to the first that can score it."""
-
     def __init__(self, providers: Sequence[ModerationProvider]) -> None:
         self._providers = tuple(providers)
 
@@ -25,7 +23,7 @@ class ProviderRegistry:
 
 
 def build_providers(settings: Settings) -> ProviderRegistry:
-    factories: dict[str, Callable[[], ModerationProvider]] = {
+    factories: dict[ProviderName, Callable[[], ModerationProvider]] = {
         PaidApiProvider.name: lambda: PaidApiProvider(
             base_url=settings.paid_api_url,
             score_path=settings.paid_api_score_path,
@@ -33,7 +31,7 @@ def build_providers(settings: Settings) -> ProviderRegistry:
             callback_url=settings.provider_callback_url,
         ),
         InferenceProvider.name: lambda: InferenceProvider(
-            base_url=settings.model_service_url or "",
+            base_url=settings.model_service_url,
             timeout_seconds=settings.model_service_timeout_seconds,
             batch_size=settings.model_service_batch_size,
         ),

@@ -15,9 +15,14 @@ TEST_SETTINGS: dict[str, Any] = {
     "paid_api_url": FAKE_PAID_API_URL,
     "provider_callback_url": "http://api.test/provider/callback",
     "provider_callback_secret": CALLBACK_SECRET,
+    "adult_age": 18,
+    "block_threshold": 0.8,
+    "hold_threshold": 0.5,
+    "triage_clear_max_skin_ratio": 0.05,
+    "worker_max_running_per_workspace": 4,
     "job_lease_seconds": 30.0,
     "job_heartbeat_seconds": 10.0,
-    "job_retry_delay_seconds": 0.0,
+    "job_max_attempts": 20,
     "retry_backoff_base_seconds": 0.0,
     "retry_backoff_max_seconds": 0.0,
     "retry_max_timeout": 1,
@@ -27,6 +32,7 @@ TEST_SETTINGS: dict[str, Any] = {
     "breaker_failure_threshold": 1000,
     "breaker_cooldown_seconds": 0.2,
     "provider_callback_deadline_seconds": 60.0,
+    "prompt_max_chars": 2000,
 }
 
 
@@ -51,7 +57,6 @@ def new_phash() -> str:
 
 
 def frame(**overrides: Any) -> dict[str, Any]:
-    """A frame with a visible adult, so local triage alone can never clear it."""
     signals: dict[str, Any] = {
         "skin_ratio": 0.2,
         "face_count": 1,
@@ -74,7 +79,6 @@ def video(frames: list[dict[str, Any]], **document: Any) -> dict[str, Any]:
 
 
 def scene(length: int, **signals: Any) -> list[dict[str, Any]]:
-    """Consecutive near-identical frames of one shot, starting with a scene change."""
     phash = signals.pop("phash", new_phash())
     return [frame(phash=phash, scene_change=position == 0, **signals) for position in range(length)]
 
@@ -106,10 +110,8 @@ def signed(body: bytes) -> str:
     return sign(CALLBACK_SECRET, body)
 
 
-async def drain(worker: Worker, limit: int = 500) -> int:
-    processed = 0
-    while await worker.process_next():
-        processed += 1
-        if processed > limit:
-            raise AssertionError("queue did not drain")
-    return processed
+async def drain(worker: Worker, limit: int = 500) -> None:
+    for _ in range(limit):
+        if not await worker.process_next():
+            return
+    raise AssertionError("queue did not drain")

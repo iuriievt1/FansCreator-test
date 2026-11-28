@@ -1,19 +1,20 @@
-"""Screening jobs live in Postgres; Redis only wakes idle workers up."""
-
-import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
+import structlog
 from redis.asyncio import Redis
-from sqlalchemy import select, text
+from redis.exceptions import RedisError
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import JobState
-from app.models import Media, ScreeningJob
+from app.models import Media, ScreeningJob, new_id
 
 WORK_AVAILABLE_KEY = "moderation:work-available"
 WORK_AVAILABLE_MAX_TOKENS = 1000
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -25,24 +26,31 @@ class ClaimedJob:
     attempt: int
 
 
-# Round-robin between workspaces: the workspace served longest ago goes first, and no workspace
-# may hold more than its share of running jobs, so a burst in one cannot starve the others.
 CLAIM_NEXT_JOB = text(
     """
-    WITH running AS (
-        SELECT workspace_id, count(*) AS jobs
-        FROM screening_jobs
-        WHERE state = 'running'
-        GROUP BY workspace_id
+    WITH workspace AS (
+        SELECT workspaces.id
+        FROM workspaces
+        WHERE EXISTS (
+            SELECT 1 FROM screening_jobs
+            WHERE screening_jobs.workspace_id = workspaces.id
+              AND screening_jobs.state = 'queued'
+              AND screening_jobs.run_after <= now()
+        )
+        AND (
+            SELECT count(*) FROM screening_jobs
+            WHERE screening_jobs.workspace_id = workspaces.id
+              AND screening_jobs.state = 'running'
+        ) < :max_running_per_workspace
+        ORDER BY workspaces.last_served_at NULLS FIRST
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
     ), candidate AS (
         SELECT job.id
         FROM screening_jobs AS job
-        JOIN workspaces AS workspace ON workspace.id = job.workspace_id
-        LEFT JOIN running ON running.workspace_id = job.workspace_id
-        WHERE job.state = 'queued'
-          AND job.run_after <= now()
-          AND coalesce(running.jobs, 0) < :max_running_per_workspace
-        ORDER BY workspace.last_served_at NULLS FIRST, job.run_after, job.created_at
+        JOIN workspace ON workspace.id = job.workspace_id
+        WHERE job.state = 'queued' AND job.run_after <= now()
+        ORDER BY job.run_after, job.created_at
         LIMIT 1
         FOR UPDATE OF job SKIP LOCKED
     ), claimed AS (
@@ -102,11 +110,10 @@ REQUEUE_PARKED_JOBS = text(
         parked_provider = NULL,
         failure_counts = '{}'::jsonb,
         run_after = now(),
-        queued_at = now(),
         updated_at = now()
     WHERE id IN (
         SELECT id FROM screening_jobs
-        WHERE state = 'parked' AND parked_provider = :provider
+        WHERE state = 'parked' AND parked_provider = :provider AND updated_at < :parked_before
         ORDER BY updated_at
         LIMIT :limit
         FOR UPDATE SKIP LOCKED
@@ -116,16 +123,10 @@ REQUEUE_PARKED_JOBS = text(
 )
 
 
-def enqueue_screening(session: AsyncSession, media: Media) -> ScreeningJob:
-    job = ScreeningJob(
-        media_id=media.id,
-        workspace_id=media.workspace_id,
-        state=JobState.QUEUED,
-        attempts=0,
-        failure_counts={},
+def enqueue_screening(session: AsyncSession, media: Media) -> None:
+    session.add(
+        ScreeningJob(media_id=media.id, workspace_id=media.workspace_id, state=JobState.QUEUED)
     )
-    session.add(job)
-    return job
 
 
 async def claim_next_job(
@@ -135,7 +136,7 @@ async def claim_next_job(
         await session.execute(
             CLAIM_NEXT_JOB,
             {
-                "lease_token": str(uuid.uuid4()),
+                "lease_token": new_id(),
                 "lease_seconds": lease_seconds,
                 "max_running_per_workspace": max_running_per_workspace,
             },
@@ -160,7 +161,6 @@ async def extend_lease(session: AsyncSession, job: ClaimedJob, *, lease_seconds:
 
 
 async def lock_owned_job(session: AsyncSession, job: ClaimedJob) -> ScreeningJob | None:
-    """Lock the job row only while this attempt still holds its lease."""
     return await session.scalar(
         select(ScreeningJob)
         .where(
@@ -172,17 +172,38 @@ async def lock_owned_job(session: AsyncSession, job: ClaimedJob) -> ScreeningJob
     )
 
 
-async def lock_overdue_callback_jobs(session: AsyncSession, limit: int) -> Sequence[ScreeningJob]:
+def close_job(job: ScreeningJob, state: JobState) -> None:
+    job.state = state
+    job.lease_token = None
+    job.lease_expires_at = None
+    job.callback_deadline = None
+    job.parked_provider = None
+    if state is JobState.DONE:
+        job.finished_at = func.now()
+
+
+def requeue_job(job: ScreeningJob, delay_seconds: float = 0.0) -> None:
+    close_job(job, JobState.QUEUED)
+    job.run_after = func.now() + timedelta(seconds=delay_seconds)
+
+
+def count_failure(job: ScreeningJob, key: str) -> int:
+    failures = job.failure_counts.get(key, 0) + 1
+    job.failure_counts = {**job.failure_counts, key: failures}
+    return failures
+
+
+async def lock_overdue_callback_jobs(session: AsyncSession, limit: int) -> list[ScreeningJob]:
     result = await session.scalars(
         select(ScreeningJob)
         .where(
             ScreeningJob.state == JobState.WAITING_CALLBACK,
-            ScreeningJob.callback_deadline < text("now()"),
+            ScreeningJob.callback_deadline < func.now(),
         )
         .limit(limit)
         .with_for_update(skip_locked=True)
     )
-    return result.all()
+    return list(result.all())
 
 
 async def reclaim_expired_leases(session: AsyncSession) -> list[dict[str, Any]]:
@@ -191,12 +212,13 @@ async def reclaim_expired_leases(session: AsyncSession) -> list[dict[str, Any]]:
 
 
 async def requeue_parked_jobs(
-    session: AsyncSession, *, provider: str, limit: int
+    session: AsyncSession, *, provider: str, parked_before: datetime, limit: int
 ) -> list[dict[str, Any]]:
-    rows = (
-        await session.execute(REQUEUE_PARKED_JOBS, {"provider": provider, "limit": limit})
-    ).mappings()
-    return [dict(row) for row in rows.all()]
+    rows = await session.execute(
+        REQUEUE_PARKED_JOBS,
+        {"provider": provider, "parked_before": parked_before, "limit": limit},
+    )
+    return [dict(row) for row in rows.mappings().all()]
 
 
 class WorkSignal:
@@ -204,10 +226,13 @@ class WorkSignal:
         self._redis = redis
 
     async def notify(self) -> None:
-        async with self._redis.pipeline(transaction=False) as pipe:
-            pipe.lpush(WORK_AVAILABLE_KEY, 1)
-            pipe.ltrim(WORK_AVAILABLE_KEY, 0, WORK_AVAILABLE_MAX_TOKENS - 1)
-            await pipe.execute()
+        try:
+            async with self._redis.pipeline(transaction=False) as pipe:
+                pipe.lpush(WORK_AVAILABLE_KEY, 1)
+                pipe.ltrim(WORK_AVAILABLE_KEY, 0, WORK_AVAILABLE_MAX_TOKENS - 1)
+                await pipe.execute()
+        except RedisError as error:
+            logger.warning("work_signal.notify_failed", error=repr(error))
 
     async def wait(self, timeout_seconds: float) -> None:
         await self._redis.blpop([WORK_AVAILABLE_KEY], timeout=timeout_seconds)

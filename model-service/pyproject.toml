@@ -9,6 +9,7 @@ dependencies = [
     "numpy>=2.5",
     "opencv-python-headless>=4.12",
     "pillow>=12",
+    "pydantic>=2.14",
     "pydantic-settings>=2.16",
     "python-multipart>=0.0.20",
     "structlog>=26.1",

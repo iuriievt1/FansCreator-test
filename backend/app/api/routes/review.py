@@ -1,22 +1,18 @@
 import structlog
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import AdminDep, Caller, SessionDep
 from app.api.schemas import MediaView, ReviewItem
-from app.enums import JobState, MediaStatus
+from app.enums import UNFINISHED_JOB_STATES, JobState, MediaStatus
 from app.models import Media, ScreeningJob
+from app.queue import close_job
 
 router = APIRouter(tags=["review"])
 logger = structlog.get_logger(__name__)
 
-RESCREEN_PENDING_STATES = (
-    JobState.QUEUED,
-    JobState.RUNNING,
-    JobState.WAITING_CALLBACK,
-    JobState.PARKED,
-)
+IDLE_JOB_STATES = (JobState.QUEUED, JobState.WAITING_CALLBACK, JobState.PARKED)
 
 
 @router.get("/review", response_model=list[ReviewItem])
@@ -28,7 +24,9 @@ async def list_held_media(caller: AdminDep, session: SessionDep) -> list[ReviewI
         .order_by(Media.created_at)
     )
     return [
-        ReviewItem.from_media(media, rescreen_pending=job_state in RESCREEN_PENDING_STATES)
+        ReviewItem.model_validate(media).model_copy(
+            update={"rescreen_pending": job_state in UNFINISHED_JOB_STATES}
+        )
         for media, job_state in rows.all()
     ]
 
@@ -46,6 +44,11 @@ async def reject_media(media_id: str, caller: AdminDep, session: SessionDep) -> 
 async def record_review(
     session: AsyncSession, caller: Caller, media_id: str, outcome: MediaStatus
 ) -> MediaView:
+    job = await session.scalar(
+        select(ScreeningJob)
+        .where(ScreeningJob.media_id == media_id, ScreeningJob.workspace_id == caller.workspace_id)
+        .with_for_update()
+    )
     media = await session.scalar(
         select(Media)
         .where(Media.id == media_id, Media.workspace_id == caller.workspace_id)
@@ -60,14 +63,8 @@ async def record_review(
     media.hold_kind = None
     media.reviewed_by = caller.user_id
     media.reviewed_at = func.now()
-    await session.execute(
-        update(ScreeningJob)
-        .where(
-            ScreeningJob.media_id == media.id,
-            ScreeningJob.state.in_((JobState.QUEUED, JobState.WAITING_CALLBACK, JobState.PARKED)),
-        )
-        .values(state=JobState.DONE, finished_at=func.now(), lease_token=None)
-    )
+    if job is not None and job.state in IDLE_JOB_STATES:
+        close_job(job, JobState.DONE)
     await session.commit()
     await session.refresh(media)
     logger.info(
@@ -78,4 +75,4 @@ async def record_review(
         outcome=outcome,
         held_for=held_for,
     )
-    return MediaView.from_media(media)
+    return MediaView.model_validate(media)

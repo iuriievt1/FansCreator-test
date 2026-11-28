@@ -1,9 +1,3 @@
-"""Run the labelled sample set through both workspaces and report accuracy and paid-API spend.
-
-    docker compose run --rm --no-deps -v ./samples:/samples:ro api \\
-        python scripts/run-samples.py --samples /samples
-"""
-
 import argparse
 import asyncio
 import json
@@ -12,14 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from common import MEMBER_HEADERS, POLL_SECONDS, add_service_arguments
 
-WORKSPACES = {
-    "ws_verified": {"X-User-Id": "member_v", "X-Workspace-Id": "ws_verified"},
-    "ws_unverified": {"X-User-Id": "member_u", "X-Workspace-Id": "ws_unverified"},
-}
 REFUSED = "refused"
 UNSAFE_OUTCOMES = {"blocked", "held", REFUSED}
-POLL_SECONDS = 0.5
 
 
 async def submit_all(
@@ -28,7 +18,7 @@ async def submit_all(
     outcomes: dict[tuple[str, str], str] = {}
     media_ids: dict[tuple[str, str], str] = {}
     for name, document in documents.items():
-        for workspace, headers in WORKSPACES.items():
+        for workspace, headers in MEMBER_HEADERS.items():
             response = await api.post("/media", json=document, headers=headers)
             if (
                 response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
@@ -44,21 +34,20 @@ async def submit_all(
 async def wait_for_decisions(
     api: httpx.AsyncClient, media_ids: dict[tuple[str, str], str], wait_seconds: float
 ) -> dict[tuple[str, str], str]:
-    outcomes: dict[tuple[str, str], str] = {}
+    outcomes = {key: "pending" for key in media_ids}
     waiting = dict(media_ids)
     deadline = time.monotonic() + wait_seconds
     while waiting and time.monotonic() < deadline:
         for key, media_id in list(waiting.items()):
-            media = (await api.get(f"/media/{media_id}", headers=WORKSPACES[key[1]])).json()
-            if media["status"] == "pending":
-                continue
-            outcome = media["status"]
+            response = await api.get(f"/media/{media_id}", headers=MEMBER_HEADERS[key[1]])
+            response.raise_for_status()
+            media = response.json()
             if media["hold_kind"] == "system":
-                outcome = f"held without decision ({', '.join(media['reasons'])})"
-            outcomes[key] = outcome
-            del waiting[key]
+                outcomes[key] = f"held without decision ({', '.join(media['reasons'])})"
+            elif media["status"] != "pending":
+                outcomes[key] = media["status"]
+                del waiting[key]
         await asyncio.sleep(POLL_SECONDS)
-    outcomes.update({key: "pending" for key in waiting})
     return outcomes
 
 
@@ -70,7 +59,7 @@ def report(
 ) -> dict[str, Any]:
     rows = []
     for name, labels in expected.items():
-        for workspace in WORKSPACES:
+        for workspace in MEMBER_HEADERS:
             want, got = labels[workspace], outcomes[(name, workspace)]
             rows.append(
                 {
@@ -144,10 +133,11 @@ async def main(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description="Run the labelled samples through both workspaces; report accuracy and spend."
+    )
     parser.add_argument("--samples", type=Path, default=Path("/samples"))
-    parser.add_argument("--api-url", default="http://api:8000")
-    parser.add_argument("--provider-url", default="http://mock-provider:8001")
+    add_service_arguments(parser)
     parser.add_argument("--wait-seconds", type=float, default=120.0)
     parser.add_argument("--json", action="store_true", help="print the full JSON report")
     return parser.parse_args()

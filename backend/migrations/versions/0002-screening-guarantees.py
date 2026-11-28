@@ -1,9 +1,4 @@
-"""screening guarantees: single paid call per media, full frame coverage, parked jobs
-
-Revision ID: 0002
-Revises: 0001
-Create Date: 2026-11-28
-"""
+"""screening guarantees: one paid call per media, full frame coverage, parked jobs"""
 
 from collections.abc import Sequence
 
@@ -25,8 +20,6 @@ PUBLISHED_ONLY_WHEN_CHECKED = (
 def upgrade() -> None:
     op.add_column("media", sa.Column("frames_total", sa.Integer(), nullable=True))
     op.add_column("media", sa.Column("frames_covered", sa.Integer(), nullable=True))
-    # NOT VALID: rows published during the incident stay readable until they are re-screened,
-    # while every new write is checked.
     op.execute(
         "ALTER TABLE media ADD CONSTRAINT ck_media_published_only_when_checked "
         f"CHECK ({PUBLISHED_ONLY_WHEN_CHECKED}) NOT VALID"
@@ -59,8 +52,6 @@ def upgrade() -> None:
         "provider_calls",
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
     )
-    # The incident left media scored two or three times. Keep the first scoring of each media
-    # item and retire the rest, otherwise the unique index below cannot be built.
     op.execute(
         """
         UPDATE provider_calls
@@ -70,7 +61,8 @@ def upgrade() -> None:
         WHERE id IN (
             SELECT id FROM (
                 SELECT id, row_number() OVER (
-                    PARTITION BY media_id, provider ORDER BY created_at, id
+                    PARTITION BY media_id, provider
+                    ORDER BY state = 'succeeded' DESC, created_at, id
                 ) AS position
                 FROM provider_calls
                 WHERE state IN ('in_flight', 'accepted', 'succeeded')

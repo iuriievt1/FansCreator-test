@@ -3,7 +3,7 @@ from itertools import batched
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.config import MODEL_SERVICE_PROVIDER
+from app.config import ProviderName
 from app.providers.base import (
     ErrorClass,
     FrameKind,
@@ -13,8 +13,10 @@ from app.providers.base import (
     Score,
     ScoredResult,
     ScoreRequest,
-    raise_for_provider_status,
+    post,
 )
+
+SCORE_PATH = "/v1/score"
 
 
 class InferenceFrame(BaseModel):
@@ -32,13 +34,7 @@ class InferenceResponse(BaseModel):
 
 
 class InferenceProvider:
-    """Client for the bundled model service that scores real image frames on CPU.
-
-    It returns scores only for the labels its models cover; the decision step treats every other
-    label as unscored, never as safe.
-    """
-
-    name = MODEL_SERVICE_PROVIDER
+    name = ProviderName.MODEL_SERVICE
     accepts = FrameKind.PIXELS
 
     def __init__(
@@ -56,48 +52,43 @@ class InferenceProvider:
 
     async def score(self, request: ScoreRequest) -> ScoredResult:
         scored: list[FrameScores] = []
-        model_version: str | None = None
+        model_version = None
+        status = httpx.codes.OK
         for batch in batched(request.frames, self._batch_size):
-            parsed = await self._score_batch(batch)
+            files = [
+                ("files", (f"{frame.index}.jpg", _image(frame), "image/jpeg")) for frame in batch
+            ]
+            response = await post(self._client, SCORE_PATH, files=files)
+            status = response.status_code
+            parsed = _parse(response, len(batch))
             model_version = parsed.model_version
             scored.extend(
                 FrameScores(index=frame.index, scores=result.scores, face_count=result.face_count)
                 for frame, result in zip(batch, parsed.frames, strict=True)
             )
-        return ScoredResult(
-            frames=tuple(scored), http_status=httpx.codes.OK, model_version=model_version
-        )
+        return ScoredResult(frames=tuple(scored), http_status=status, model_version=model_version)
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _score_batch(self, batch: tuple[FramePayload, ...]) -> InferenceResponse:
-        files = [
-            ("files", (f"{frame.index}.jpg", self._image(frame), "image/jpeg")) for frame in batch
-        ]
-        try:
-            response = await self._client.post("/v1/score", files=files)
-        except httpx.TimeoutException as exc:
-            raise ProviderError(ErrorClass.TIMEOUT, f"no answer in time: {exc!r}") from exc
-        except httpx.TransportError as exc:
-            raise ProviderError(ErrorClass.SERVER_ERROR, f"unreachable: {exc!r}") from exc
-        raise_for_provider_status(response)
-        try:
-            parsed = InferenceResponse.model_validate(response.json())
-        except (ValueError, ValidationError) as exc:
-            raise ProviderError(
-                ErrorClass.MALFORMED, "invalid model service response", http_status=200
-            ) from exc
-        if len(parsed.frames) != len(batch):
-            raise ProviderError(
-                ErrorClass.MALFORMED,
-                f"expected {len(batch)} frames, got {len(parsed.frames)}",
-                http_status=response.status_code,
-            )
-        return parsed
 
-    @staticmethod
-    def _image(frame: FramePayload) -> bytes:
-        if frame.image is None:
-            raise ValueError("the model service scores image frames only")
-        return frame.image
+def _parse(response: httpx.Response, expected_frames: int) -> InferenceResponse:
+    try:
+        parsed = InferenceResponse.model_validate(response.json())
+    except (ValueError, ValidationError) as exc:
+        raise ProviderError(
+            ErrorClass.MALFORMED, "invalid model service response", http_status=response.status_code
+        ) from exc
+    if len(parsed.frames) != expected_frames:
+        raise ProviderError(
+            ErrorClass.MALFORMED,
+            f"expected {expected_frames} frames, got {len(parsed.frames)}",
+            http_status=response.status_code,
+        )
+    return parsed
+
+
+def _image(frame: FramePayload) -> bytes:
+    if frame.image is None:
+        raise ValueError("the model service scores image frames only")
+    return frame.image

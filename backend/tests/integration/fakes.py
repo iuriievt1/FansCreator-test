@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import respx
 
-from app.screening.labels import ALL_LABELS
+from app.screening.labels import Label
 
 DEFAULT_SCORE = 0.01
 WAIT_FOR_CALLS_SECONDS = 5.0
@@ -31,12 +31,9 @@ class RecordedCall:
 
 
 class FakePaidApi:
-    """Records every call, bills each scoring and replays responses for a repeated key."""
-
     def __init__(self, router: respx.MockRouter, url: str) -> None:
         self.calls: list[RecordedCall] = []
         self.billed_scorings: Counter[str] = Counter()
-        self.billed_frames = 0
         self.behaviour = Behaviour.SCORE
         self._scores_by_phash: dict[str, dict[str, float]] = {}
         self._replays: dict[str, dict[str, Any]] = {}
@@ -71,7 +68,7 @@ class FakePaidApi:
         }
 
     def _scores_for(self, frame: dict[str, Any]) -> dict[str, float]:
-        scores = dict.fromkeys(ALL_LABELS, DEFAULT_SCORE)
+        scores = dict.fromkeys(Label, DEFAULT_SCORE)
         scores.update(self._scores_by_phash.get(frame["phash"], {}))
         return {str(label): score for label, score in scores.items()}
 
@@ -106,7 +103,6 @@ class FakePaidApi:
             return httpx.Response(200, json=self._replays[key])
         payload = self.score_body(body)
         self.billed_scorings[body["media_id"]] += 1
-        self.billed_frames += len(body["frames"])
         if key is not None:
             self._replays[key] = payload
         return httpx.Response(200, json=payload)

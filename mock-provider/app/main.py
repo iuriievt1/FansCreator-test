@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
+import sys
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -15,27 +17,12 @@ import httpx
 import structlog
 from fastapi import FastAPI, Header, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, Field
 
+from app.config import Settings
 from app.scoring import TruthTable, load_truth, score_frame
 
 logger = structlog.get_logger(__name__)
-
-
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True, extra="ignore")
-
-    provider_callback_secret: SecretStr
-    provider_callback_url: str
-    mock_price_per_frame_usd: float = 0.004
-    mock_async_frame_threshold: int = 30
-    mock_hang_seconds: float = 300.0
-    mock_callback_delay_seconds: float = 0.5
-    mock_callback_attempts: int = 3
-    mock_callback_timeout_seconds: float = 10.0
-    mock_rate_limit_retry_after_seconds: int = 2
-    mock_truth_file: str | None = None
 
 
 class Mode(StrEnum):
@@ -70,8 +57,23 @@ class ProviderState:
     background: set[asyncio.Task[None]] = field(default_factory=set)
 
 
+def configure_logging(level: str) -> None:
+    numeric_level = logging.getLevelNamesMapping()[level.upper()]
+    logging.basicConfig(level=numeric_level, stream=sys.stdout, format="%(message)s")
+    structlog.configure(
+        processors=[
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso", utc=True),
+            structlog.processors.JSONRenderer(),
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(numeric_level),
+        logger_factory=structlog.PrintLoggerFactory(sys.stdout),
+    )
+
+
 def create_app() -> FastAPI:
-    settings = Settings()  # type: ignore[call-arg]
+    settings = Settings()
+    configure_logging(settings.log_level)
     truth: TruthTable = load_truth(settings.mock_truth_file)
     state = ProviderState()
     secret = settings.provider_callback_secret.get_secret_value().encode()
@@ -81,10 +83,14 @@ def create_app() -> FastAPI:
         async with httpx.AsyncClient(timeout=settings.mock_callback_timeout_seconds) as client:
             app.state.client = client
             yield
-            for task in state.background:
-                task.cancel()
+            await cancel_background()
 
     app = FastAPI(title="Moderation API stand-in", lifespan=lifespan)
+
+    async def cancel_background() -> None:
+        for task in state.background:
+            task.cancel()
+        await asyncio.gather(*state.background, return_exceptions=True)
 
     def bill_and_score(request: ScoreRequest, request_id: str) -> dict[str, Any]:
         frames = [
@@ -106,12 +112,13 @@ def create_app() -> FastAPI:
         return {"request_id": request_id, "media_id": request.media_id, "frames": frames}
 
     async def deliver_callback(
-        client: httpx.AsyncClient, request: ScoreRequest, request_id: str, key: str
+        client: httpx.AsyncClient, request: ScoreRequest, request_id: str, key: str | None
     ) -> None:
         await asyncio.sleep(settings.mock_callback_delay_seconds)
         payload = bill_and_score(request, request_id)
-        state.completed[key] = payload
-        state.in_progress.pop(key, None)
+        if key is not None:
+            state.completed[key] = payload
+            state.in_progress.pop(key, None)
         body = json.dumps(payload).encode()
         signature = hmac.new(secret, body, hashlib.sha256).hexdigest()
         url = request.callback_url or settings.provider_callback_url
@@ -130,9 +137,10 @@ def create_app() -> FastAPI:
                 )
                 if response.status_code < httpx.codes.INTERNAL_SERVER_ERROR:
                     return
-            except httpx.HTTPError as exc:
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
                 logger.warning("mock.callback_failed", media_id=request.media_id, error=repr(exc))
-            await asyncio.sleep(settings.mock_callback_delay_seconds * attempt)
+            if attempt < settings.mock_callback_attempts:
+                await asyncio.sleep(settings.mock_callback_delay_seconds * attempt)
 
     @app.post("/score")
     async def score(
@@ -152,32 +160,29 @@ def create_app() -> FastAPI:
         if mode is Mode.TIMEOUT:
             await asyncio.sleep(settings.mock_hang_seconds)
             return JSONResponse({"error": "gateway timeout"}, status_code=504)
+        if mode is Mode.MALFORMED:
+            return Response(content=b'{"frames": "unavailable"', media_type="application/json")
         if mode is Mode.SLOW:
             await asyncio.sleep(state.delay_ms / 1000)
 
-        key = idempotency_key or str(uuid.uuid4())
+        key = idempotency_key
         if key in state.completed:
             return JSONResponse(state.completed[key])
         if key in state.in_progress:
-            return JSONResponse(
-                {"request_id": state.in_progress[key], "status": "accepted"}, status_code=202
-            )
+            return accepted(state.in_progress[key], request.media_id)
 
         request_id = str(uuid.uuid4())
         if len(request.frames) > settings.mock_async_frame_threshold:
-            state.in_progress[key] = request_id
+            if key is not None:
+                state.in_progress[key] = request_id
             task = asyncio.create_task(deliver_callback(app.state.client, request, request_id, key))
             state.background.add(task)
             task.add_done_callback(state.background.discard)
-            return JSONResponse(
-                {"request_id": request_id, "media_id": request.media_id, "status": "accepted"},
-                status_code=202,
-            )
+            return accepted(request_id, request.media_id)
 
         payload = bill_and_score(request, request_id)
-        if mode is Mode.MALFORMED:
-            return Response(content=b'{"frames": "unavailable"', media_type="application/json")
-        state.completed[key] = payload
+        if key is not None:
+            state.completed[key] = payload
         return JSONResponse(payload)
 
     @app.post("/_control")
@@ -185,10 +190,6 @@ def create_app() -> FastAPI:
         state.mode = request.mode
         state.delay_ms = request.delay_ms
         logger.info("mock.mode_changed", mode=state.mode, delay_ms=state.delay_ms)
-        return {"mode": state.mode, "delay_ms": state.delay_ms}
-
-    @app.get("/_control")
-    async def current_mode() -> dict[str, Any]:
         return {"mode": state.mode, "delay_ms": state.delay_ms}
 
     @app.get("/_stats")
@@ -207,8 +208,7 @@ def create_app() -> FastAPI:
 
     @app.post("/_reset")
     async def reset() -> dict[str, str]:
-        for task in state.background:
-            task.cancel()
+        await cancel_background()
         state.scored_calls.clear()
         state.requests.clear()
         state.invoice_lines.clear()
@@ -223,3 +223,9 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     return app
+
+
+def accepted(request_id: str, media_id: str) -> JSONResponse:
+    return JSONResponse(
+        {"request_id": request_id, "media_id": media_id, "status": "accepted"}, status_code=202
+    )

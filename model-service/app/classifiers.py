@@ -1,5 +1,8 @@
 import re
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import cv2
 import numpy as np
@@ -25,8 +28,6 @@ NSFW_CLASS = "nsfw"
 AGE_BIN = re.compile(r"^(\d+)(?:-(\d+)|(\+))?$")
 SCORE_DIGITS = 4
 
-# A frame's probability for each concept is its share of a softmax over every prompt below, so
-# self-harm competes with tattoos and red paint, and children compete with adults and nudity.
 ZERO_SHOT_PROMPTS: dict[str, tuple[str, ...]] = {
     SELF_HARM: (
         "a photo of fresh self-harm cuts on a forearm",
@@ -67,7 +68,6 @@ class FrameResult:
 
 
 def under_age_share(label: str, adult_age: int) -> float:
-    """Share of an age bin below the adult age, assuming ages are spread evenly within the bin."""
     match = AGE_BIN.match(label.strip())
     if match is None:
         raise ValueError(f"unexpected age label {label!r}")
@@ -79,11 +79,10 @@ def under_age_share(label: str, adult_age: int) -> float:
 
 
 class Classifiers:
-    """Scores frames with the bundled models. Not thread-safe: call `score` from one thread."""
-
     def __init__(self, settings: Settings) -> None:
         torch.set_num_threads(settings.torch_threads)
         self._settings = settings
+        self._lock = threading.Lock()
 
         nsfw_path = settings.local_path(settings.nsfw_model)
         self._nsfw_processor = AutoImageProcessor.from_pretrained(nsfw_path)
@@ -122,17 +121,14 @@ class Classifiers:
         )
 
         self.version = ";".join(
-            f"{repository}@{revision[:12]}"
-            for repository, revision in (
-                (settings.nsfw_model, settings.nsfw_revision),
-                (settings.age_model, settings.age_revision),
-                (settings.clip_model, settings.clip_revision),
-                (f"{settings.face_model}/{settings.face_model_file}", settings.face_revision),
-            )
+            f"{repository}@{revision[:12]}" for repository, revision, _ in settings.pinned
         )
 
-    @torch.inference_mode()
     def score(self, images: list[Image.Image]) -> list[FrameResult]:
+        with self._lock, torch.inference_mode():
+            return self._score(images)
+
+    def _score(self, images: list[Image.Image]) -> list[FrameResult]:
         explicit = _probabilities(self._nsfw_processor, self._nsfw, images)[:, self._nsfw_index]
         concepts = self._zero_shot(images)
         faces = [self._detect_faces(image) for image in images]
@@ -168,11 +164,7 @@ class Classifiers:
         _, detections = self._faces.detect(bgr)
         if detections is None:
             return []
-        return [
-            (int(x), int(y), int(w), int(h))
-            for x, y, w, h, *_, confidence in detections
-            if confidence >= self._settings.face_score_threshold
-        ]
+        return [(int(x), int(y), int(w), int(h)) for x, y, w, h, *_ in detections]
 
     def _minor_from_faces(
         self, images: list[Image.Image], faces: list[list[tuple[int, int, int, int]]]
@@ -201,9 +193,9 @@ class Classifiers:
 
 
 def _probabilities(
-    processor: object, model: PreTrainedModel, images: list[Image.Image]
+    processor: Callable[..., Any], model: PreTrainedModel, images: list[Image.Image]
 ) -> torch.Tensor:
-    inputs = processor(images=images, return_tensors="pt")  # type: ignore[operator]
+    inputs = processor(images=images, return_tensors="pt")
     return model(**inputs).logits.softmax(dim=-1)
 
 

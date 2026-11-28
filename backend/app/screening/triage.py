@@ -1,18 +1,16 @@
-"""Local first pass over frame signals: decide what is certain, send only what is not."""
-
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Self
 
 from app.config import Settings
 from app.providers.base import FrameScores
-from app.screening.decision import Action, Finding, FrameEvidence
+from app.screening.decision import Action, Finding, FindingSource, FrameEvidence
 from app.screening.labels import Label
 
 
 @dataclass(frozen=True)
 class TriagePolicy:
-    adult_age: float
+    adult_age: int
     clear_max_skin_ratio: float
     phash_max_distance: int
     max_skin_delta: float
@@ -36,6 +34,15 @@ class TriagePlan:
     cleared: frozenset[int]
     scored_as: Mapping[int, int]
 
+    @classmethod
+    def every_frame(cls, frames_total: int) -> Self:
+        return cls(
+            frames_total=frames_total,
+            findings=(),
+            cleared=frozenset(),
+            scored_as={index: index for index in range(frames_total)},
+        )
+
     @property
     def representatives(self) -> tuple[int, ...]:
         return tuple(sorted(set(self.scored_as.values())))
@@ -44,36 +51,27 @@ class TriagePlan:
     def blocked_locally(self) -> bool:
         return any(finding.action is Action.BLOCK for finding in self.findings)
 
+    def frames_covered(self, scored: Collection[int]) -> int:
+        mapped = sum(1 for representative in self.scored_as.values() if representative in scored)
+        return len(self.cleared) + mapped
+
     def evidence(
         self, scored: Mapping[int, FrameScores], face_counts: Sequence[int | None]
     ) -> list[FrameEvidence]:
-        evidence = [
-            FrameEvidence(index=index, scores=None, face_count=0) for index in sorted(self.cleared)
-        ]
-        for index, representative in self.scored_as.items():
-            result = scored.get(representative)
-            if result is None:
-                continue
-            face_count = result.face_count if result.face_count is not None else face_counts[index]
-            evidence.append(
-                FrameEvidence(
-                    index=index,
-                    scores=result.scores,
-                    face_count=face_count,
-                    scored_as=representative,
-                )
+        return [
+            FrameEvidence(
+                index=index,
+                scores=scored[index].scores,
+                face_count=scored[index].face_count
+                if scored[index].face_count is not None
+                else face_counts[index],
             )
-        return evidence
+            for index in self.representatives
+            if index in scored
+        ]
 
 
 def triage_signal_frames(frames: Sequence[Mapping[str, Any]], policy: TriagePolicy) -> TriagePlan:
-    """Plan for a test document whose frames carry raw signals instead of pixels.
-
-    A frame is cleared without scoring only when nothing in it could be prohibited or explicit:
-    no face, almost no skin and no text. A visible face estimated under the adult age blocks the
-    media outright. Every other frame is scored, except near-duplicates of the frame that opened
-    its shot, which reuse that frame's scores.
-    """
     findings: list[Finding] = []
     cleared: set[int] = set()
     scored_as: dict[int, int] = {}
@@ -86,7 +84,7 @@ def triage_signal_frames(frames: Sequence[Mapping[str, Any]], policy: TriagePoli
                 Finding(
                     label=Label.MINOR,
                     action=Action.BLOCK,
-                    source="local:est_age",
+                    source=FindingSource.LOCAL_AGE,
                     frame=index,
                     note=f"estimated age {min(ages):g}",
                 )
@@ -144,34 +142,10 @@ def _same_shot(
         return False
     if int(frame["face_count"]) != int(representative["face_count"]):
         return False
-    if (
-        abs(float(frame["skin_ratio"]) - float(representative["skin_ratio"]))
-        > policy.max_skin_delta
-    ):
-        return False
-    if _text(frame) != _text(representative):
+    skin_delta = abs(float(frame["skin_ratio"]) - float(representative["skin_ratio"]))
+    if skin_delta > policy.max_skin_delta or _text(frame) != _text(representative):
         return False
     ages, representative_ages = _ages(frame), _ages(representative)
     if len(ages) != len(representative_ages):
         return False
     return not ages or min(ages) >= min(representative_ages) - policy.max_age_drop
-
-
-def triage_pixel_frames(phashes: Sequence[str], policy: TriagePolicy) -> TriagePlan:
-    """Plan for a real image or video: score the first frame of every shot, reuse it for the rest.
-
-    Nothing is cleared or blocked locally here; pixels are judged by the provider.
-    """
-    scored_as: dict[int, int] = {}
-    representative: int | None = None
-    for index, phash in enumerate(phashes):
-        if representative is not None:
-            distance = phash_distance(phash, phashes[representative])
-            if distance is not None and distance <= policy.phash_max_distance:
-                scored_as[index] = representative
-                continue
-        representative = index
-        scored_as[index] = index
-    return TriagePlan(
-        frames_total=len(phashes), findings=(), cleared=frozenset(), scored_as=scored_as
-    )

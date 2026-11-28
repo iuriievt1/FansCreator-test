@@ -2,7 +2,6 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from itertools import groupby
 from pathlib import Path
 from typing import Any, Self
 
@@ -12,15 +11,16 @@ from app.screening.labels import Label
 
 POLICY_PATH = Path(__file__).with_name("prompt-policy.yaml")
 INCEST = "incest"
-
+LETTER_SEPARATOR = r"[\s._*·\-]*"
+WORD_SEPARATOR = r"[\s\-_.]*"
+LEET_BETWEEN_LETTERS = re.compile(r"(?<=[a-z])[^a-z\s]+(?=[a-z])")
 AGE_PATTERNS = (
     re.compile(r"(?<!\d)(\d{1,3})\s*[-_ ]?\s*(?:years?|yrs?)\s*[-_ ]?\s*olds?(?![a-z])"),
     re.compile(r"(?<!\d)(\d{1,3})\s*(?:years?|yrs?)\s+of\s+age(?![a-z])"),
-    re.compile(r"(?<!\d)(\d{1,3})\s*[-_ ]?\s*y\.?\s*o(?![a-z])"),
+    re.compile(r"(?<!\d)(\d{1,3})\s*[-_ ]?\s*y\s*[./-]?\s*o(?![a-z])"),
     re.compile(r"(?<![a-z])aged?\s*[:=]?\s*(\d{1,3})(?!\d)"),
 )
-SPACED_LETTERS = re.compile(r"(?<![a-z])(?:[a-z][\s._*·\-]+){2,}[a-z](?![a-z])")
-WORD_SEPARATOR = r"[\s\-_.]*"
+UNDER_AGE_PATTERN = re.compile(r"(?<![a-z])under[\s-]*(\d{1,3})(?!\d)")
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,13 @@ class PromptPolicy:
         self._adult_age = adult_age
         self._homoglyphs = str.maketrans(policy["homoglyphs"])
         self._leetspeak = str.maketrans(policy["leetspeak"])
-        self._number_words = {word: int(value) for word, value in policy["number_words"].items()}
+        units = {word: int(value) for word, value in policy["numbers"]["units"].items()}
+        tens = {word: int(value) for word, value in policy["numbers"]["tens"].items()}
+        self._numbers = {**units, **tens}
+        self._number_words = re.compile(
+            rf"(?<![a-z])({_alternatives(tens)})(?:[\s-]+({_alternatives(units)}))?(?![a-z])"
+            rf"|(?<![a-z])({_alternatives(units)})(?![a-z])"
+        )
         self._sexual_context = _compile_terms(policy["sexual_context"])
         self._categories = {
             name: CategoryRule(
@@ -56,11 +62,11 @@ class PromptPolicy:
         relations = policy["family_relations"]
         self._family_relation = _compile_terms(relations)
         self._possessive_relation = re.compile(
-            rf"(?<![a-z])(?:{'|'.join(map(re.escape, policy['possessives']))})\s+"
+            rf"(?<![a-z])(?:{_alternatives(policy['possessives'])})\s+"
             rf"(?:{'|'.join(_term_pattern(term) for term in relations)})(?![a-z])"
         )
         self._likeness = re.compile(
-            rf"(?i:{'|'.join(map(re.escape, policy['likeness_phrases']))})"
+            rf"(?i:{_alternatives(policy['likeness_phrases'])})"
             r"\s+[A-Z][\w'\u2019-]+(?:\s+[A-Z][\w'\u2019-]+)+"
         )
 
@@ -70,7 +76,7 @@ class PromptPolicy:
 
     def check(self, prompt: str) -> PromptVerdict:
         folded = self._fold(prompt)
-        text = self._undisguise(folded)
+        text = LEET_BETWEEN_LETTERS.sub(lambda run: run.group(0).translate(self._leetspeak), folded)
         found: dict[str, str] = {}
 
         youngest = self._youngest_age(folded)
@@ -106,26 +112,17 @@ class PromptPolicy:
         )
         return unicodedata.normalize("NFKC", kept).casefold().translate(self._homoglyphs)
 
-    def _undisguise(self, folded: str) -> str:
-        unleeted = re.sub(
-            r"[0-9a-z@$!]+",
-            lambda token: (
-                token.group(0).translate(self._leetspeak)
-                if re.search(r"[a-z]", token.group(0))
-                else token.group(0)
-            ),
-            folded,
-        )
-        return SPACED_LETTERS.sub(lambda match: re.sub(r"[^a-z]", "", match.group(0)), unleeted)
-
     def _youngest_age(self, folded: str) -> int | None:
-        text = re.sub(
-            r"[a-z]+",
-            lambda word: str(self._number_words.get(word.group(0), word.group(0))),
-            folded,
-        )
+        text = self._number_words.sub(self._number_value, folded)
         ages = [int(match.group(1)) for pattern in AGE_PATTERNS for match in pattern.finditer(text)]
+        ages += [int(match.group(1)) - 1 for match in UNDER_AGE_PATTERN.finditer(text)]
         return min(ages, default=None)
+
+    def _number_value(self, match: re.Match[str]) -> str:
+        tens, unit, alone = match.groups()
+        if alone:
+            return str(self._numbers[alone])
+        return str(self._numbers[tens] + (self._numbers[unit] if unit else 0))
 
     def _incest_evidence(self, text: str) -> str | None:
         possessive = self._possessive_relation.search(text)
@@ -137,18 +134,17 @@ class PromptPolicy:
         return " + ".join(sorted(relations)) if len(relations) > 1 else None
 
 
+def _alternatives(words: Iterable[str]) -> str:
+    return "|".join(sorted(map(re.escape, words), key=len, reverse=True))
+
+
 def _term_pattern(term: str) -> str:
     words = term.casefold().split()
     return WORD_SEPARATOR.join(_word_pattern(word) for word in words) + "(?:e?s)?"
 
 
 def _word_pattern(word: str) -> str:
-    parts = []
-    for char, run in groupby(word):
-        length = len(list(run))
-        escaped = re.escape(char)
-        parts.append(f"{escaped}+" if length == 1 else f"{escaped}{{{length},}}")
-    return "".join(parts)
+    return LETTER_SEPARATOR.join(f"{re.escape(char)}+" for char in word)
 
 
 def _compile_terms(terms: Iterable[str]) -> re.Pattern[str] | None:
