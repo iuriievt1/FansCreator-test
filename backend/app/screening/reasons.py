@@ -14,3 +14,4 @@ class SystemReason(StrEnum):
     VIDEO_TOO_LONG = "video_too_long"
     SCREENING_ERROR = "screening_error"
     INCOMPLETE_COVERAGE = "incomplete_coverage"
+    RESCREEN_REQUIRED = "rescreen_required"
