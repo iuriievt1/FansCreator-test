@@ -1,7 +1,9 @@
+import asyncio
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -10,13 +12,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import FaultInjection, Settings
 from app.database import SessionFactory
-from app.enums import LIVE_PROVIDER_CALL_STATES, JobState, ProviderCallState
+from app.enums import LIVE_PROVIDER_CALL_STATES, JobState, MediaKind, ProviderCallState
 from app.models import Media, ProviderCall, ScreeningJob, Workspace, new_id
 from app.providers.base import (
     AcceptedForLater,
     ErrorClass,
-    FrameKind,
-    FramePayload,
     FrameScores,
     ModerationProvider,
     ProviderError,
@@ -29,9 +29,17 @@ from app.providers.breaker import ProviderGates, Refusal
 from app.providers.registry import ProviderRegistry
 from app.queue import ClaimedJob, lock_owned_job
 from app.screening.decision import Decision, Thresholds, decide
+from app.screening.frames import (
+    PreparedMedia,
+    SamplingPolicy,
+    UnreadableMediaError,
+    VideoTooLongError,
+    prepare_document,
+    prepare_file,
+)
 from app.screening.outcomes import apply_decision, hold_for_system, is_screenable
 from app.screening.reasons import SystemReason
-from app.screening.triage import TriagePlan, TriagePolicy, triage_signal_frames
+from app.screening.triage import TriagePlan, TriagePolicy
 from app.worker.faults import crash_point
 from app.worker.retry import GiveUp, RetryLater, RetryPolicy
 
@@ -79,6 +87,7 @@ class ScreeningHandler:
         self._gates = gates
         self._retry = RetryPolicy(settings)
         self._triage_policy = TriagePolicy.from_settings(settings)
+        self._sampling_policy = SamplingPolicy.from_settings(settings)
         self._thresholds = Thresholds(block=settings.block_threshold, hold=settings.hold_threshold)
         self._lease = timedelta(seconds=settings.job_lease_seconds)
 
@@ -96,33 +105,39 @@ class ScreeningHandler:
             await self._finish(job)
             return
 
-        frames = media.frames or []
-        plan = triage_signal_frames(frames, self._triage_policy)
+        try:
+            prepared = await self._prepare(media)
+        except (UnreadableMediaError, VideoTooLongError) as error:
+            reason = (
+                SystemReason.VIDEO_TOO_LONG
+                if isinstance(error, VideoTooLongError)
+                else SystemReason.UNREADABLE_MEDIA
+            )
+            await self._hold(job, GiveUp(reason, recoverable=False), message=str(error))
+            return
+        plan = prepared.plan
         logger.info(
             "triage.planned",
+            frame_kind=prepared.kind,
             frames_total=plan.frames_total,
             frames_cleared=len(plan.cleared),
             frames_to_score=len(plan.representatives),
             local_findings=[finding.to_detail() for finding in plan.findings],
         )
         if plan.blocked_locally or not plan.representatives:
-            await self._record_decision(job, self._decide(plan, {}, frames, workspace.verified))
+            await self._record_decision(job, self._decide(prepared, {}, workspace.verified))
             return
 
-        provider = self._providers.for_kind(FrameKind.SIGNALS)
+        provider = self._providers.for_kind(prepared.kind)
         if provider is None:
             await self._hold(job, GiveUp(SystemReason.NO_PROVIDER_FOR_MEDIA, recoverable=False))
             return
 
-        outcome = await self._obtain_scores(
-            job, job_row.failure_counts, media, frames, provider, plan
-        )
+        outcome = await self._obtain_scores(job, job_row.failure_counts, media, prepared, provider)
         match outcome:
             case Scored(frames=scored_frames):
                 scored = {frame.index: frame for frame in scored_frames}
-                await self._record_decision(
-                    job, self._decide(plan, scored, frames, workspace.verified)
-                )
+                await self._record_decision(job, self._decide(prepared, scored, workspace.verified))
             case AwaitingCallback():
                 await self._wait_for_callback(job, provider.name)
             case NotScored(step=RetryLater(delay_seconds=delay), error_class=error_class):
@@ -130,14 +145,24 @@ class ScreeningHandler:
             case NotScored(step=GiveUp() as give_up, error_class=error_class):
                 await self._hold(job, give_up, provider.name, error_class, outcome.message)
 
+    async def _prepare(self, media: Media) -> PreparedMedia:
+        if media.kind is MediaKind.DOCUMENT:
+            return prepare_document(media.frames or [], self._triage_policy)
+        return await asyncio.to_thread(
+            prepare_file,
+            Path(media.file_path or ""),
+            media.media_type,
+            self._triage_policy,
+            self._sampling_policy,
+        )
+
     async def _obtain_scores(
         self,
         job: ClaimedJob,
         failure_counts: Mapping[str, int],
         media: Media,
-        frames: Sequence[Mapping[str, Any]],
+        prepared: PreparedMedia,
         provider: ModerationProvider,
-        plan: TriagePlan,
     ) -> Outcome:
         existing = await self._live_call(media.id, provider.name)
         if existing is not None and existing.state is ProviderCallState.SUCCEEDED:
@@ -158,7 +183,7 @@ class ScreeningHandler:
                 return NotScored(RetryLater(admission.retry_after or 0.0))
             return NotScored(GiveUp(SystemReason.PROVIDER_UNAVAILABLE, recoverable=True))
 
-        call = await self._claim_call(job, media.id, provider.name, plan, existing)
+        call = await self._claim_call(job, media.id, provider.name, prepared.plan, existing)
         if call is None:
             logger.info("provider.call_owned_by_live_attempt")
             return NotScored(RetryLater(self._settings.job_heartbeat_seconds))
@@ -166,9 +191,7 @@ class ScreeningHandler:
         request = ScoreRequest(
             media_id=media.id,
             idempotency_key=call.idempotency_key,
-            frames=tuple(
-                FramePayload(index=index, signals=frames[index]) for index in call.frame_indices
-            ),
+            frames=tuple(prepared.payloads[index] for index in call.frame_indices),
         )
         log = logger.bind(provider=provider.name, provider_call_id=call.id)
         log.info(
@@ -319,14 +342,14 @@ class ScreeningHandler:
 
     def _decide(
         self,
-        plan: TriagePlan,
+        prepared: PreparedMedia,
         scored: Mapping[int, FrameScores],
-        frames: Sequence[Mapping[str, Any]],
         workspace_verified: bool,
     ) -> Decision:
+        plan = prepared.plan
         return decide(
             frames_total=plan.frames_total,
-            evidence=plan.evidence(scored, [int(frame["face_count"]) for frame in frames]),
+            evidence=plan.evidence(scored, prepared.face_counts),
             local_findings=plan.findings,
             workspace_verified=workspace_verified,
             thresholds=self._thresholds,

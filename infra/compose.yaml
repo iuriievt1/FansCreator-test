@@ -64,6 +64,8 @@ services:
   worker:
     <<: *backend
     command: ["python", "-m", "app.worker"]
+    environment:
+      FAULT_INJECTION: ${FAULT_INJECTION:-}
     restart: unless-stopped
 
   mock-provider:
@@ -75,6 +77,20 @@ services:
       - ../samples:/samples:ro
     ports:
       - "${MOCK_PROVIDER_PORT:-8001}:8001"
+
+  model-service:
+    build:
+      context: ../model-service
+      dockerfile: ../infra/docker/model-service.Dockerfile
+    <<: *env-files
+    ports:
+      - "127.0.0.1:${MODEL_SERVICE_HOST_PORT:-8002}:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
 
   frontend:
     build:

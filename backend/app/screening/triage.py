@@ -155,3 +155,23 @@ def _same_shot(
     if len(ages) != len(representative_ages):
         return False
     return not ages or min(ages) >= min(representative_ages) - policy.max_age_drop
+
+
+def triage_pixel_frames(phashes: Sequence[str], policy: TriagePolicy) -> TriagePlan:
+    """Plan for a real image or video: score the first frame of every shot, reuse it for the rest.
+
+    Nothing is cleared or blocked locally here; pixels are judged by the provider.
+    """
+    scored_as: dict[int, int] = {}
+    representative: int | None = None
+    for index, phash in enumerate(phashes):
+        if representative is not None:
+            distance = phash_distance(phash, phashes[representative])
+            if distance is not None and distance <= policy.phash_max_distance:
+                scored_as[index] = representative
+                continue
+        representative = index
+        scored_as[index] = index
+    return TriagePlan(
+        frames_total=len(phashes), findings=(), cleared=frozenset(), scored_as=scored_as
+    )

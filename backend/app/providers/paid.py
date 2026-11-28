@@ -1,23 +1,21 @@
-import math
 from collections.abc import Sequence
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
-from typing import Annotated, Any
+from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from app.config import PAID_API_PROVIDER
 from app.providers.base import (
     AcceptedForLater,
     ErrorClass,
     FrameKind,
     FrameScores,
     ProviderError,
+    Score,
     ScoredResult,
     ScoreRequest,
+    raise_for_provider_status,
 )
-
-Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
 class FrameScoresPayload(BaseModel):
@@ -61,26 +59,10 @@ def parse_scores(
     return tuple(frames)
 
 
-def parse_retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
-    try:
-        seconds = float(value)
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            return None
-        seconds = (retry_at - datetime.now(UTC)).total_seconds()
-    if not math.isfinite(seconds):
-        return None
-    return max(seconds, 0.0)
-
-
 class PaidApiProvider:
     """Client for the metered moderation API that scores test documents frame by frame."""
 
-    name = "mock"
+    name = PAID_API_PROVIDER
     accepts = FrameKind.SIGNALS
 
     def __init__(
@@ -133,20 +115,10 @@ class PaidApiProvider:
     def _interpret(
         response: httpx.Response, media_id: str, frame_indices: Sequence[int]
     ) -> ScoredResult | AcceptedForLater:
+        raise_for_provider_status(response)
         status = response.status_code
         if status == httpx.codes.ACCEPTED:
             return AcceptedForLater(http_status=status, request_id=_optional_request_id(response))
-        if status == httpx.codes.TOO_MANY_REQUESTS:
-            raise ProviderError(
-                ErrorClass.RATE_LIMITED,
-                "rate limited",
-                http_status=status,
-                retry_after=parse_retry_after(response.headers.get("Retry-After")),
-            )
-        if status >= httpx.codes.INTERNAL_SERVER_ERROR:
-            raise ProviderError(ErrorClass.SERVER_ERROR, f"HTTP {status}", http_status=status)
-        if status != httpx.codes.OK:
-            raise ProviderError(ErrorClass.CLIENT_ERROR, f"HTTP {status}", http_status=status)
         try:
             payload = response.json()
         except ValueError as exc:

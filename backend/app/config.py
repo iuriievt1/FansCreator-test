@@ -1,12 +1,15 @@
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import URL
 
-PROVIDER_NAMES = frozenset({"mock"})
+PAID_API_PROVIDER = "mock"
+MODEL_SERVICE_PROVIDER = "real"
+PROVIDER_NAMES = frozenset({PAID_API_PROVIDER, MODEL_SERVICE_PROVIDER})
 
 
 class FaultInjection(StrEnum):
@@ -35,9 +38,20 @@ class Settings(BaseSettings):
     provider_callback_secret: SecretStr
     provider_callback_deadline_seconds: float = Field(default=120.0, gt=0)
 
+    model_service_url: str | None = None
+    model_service_timeout_seconds: float = Field(default=60.0, gt=0)
+    model_service_batch_size: int = Field(default=8, gt=0)
+
+    upload_dir: Path
+    upload_max_bytes: int = Field(default=200 * 1024 * 1024, gt=0)
+    video_sample_fps: float = Field(default=1.0, gt=0)
+    video_max_seconds: float = Field(default=600.0, gt=0)
+    frame_max_side: int = Field(default=640, gt=0)
+    frame_jpeg_quality: int = Field(default=85, ge=1, le=95)
+
     block_threshold: float = Field(default=0.8, gt=0, le=1)
     hold_threshold: float = Field(default=0.5, gt=0, le=1)
-    adult_age: int = Field(default=18, gt=0)
+    adult_age: int = Field(gt=0)
 
     triage_clear_max_skin_ratio: float = Field(default=0.05, ge=0, le=1)
     triage_phash_max_distance: int = Field(default=8, ge=0)
@@ -87,6 +101,8 @@ class Settings(BaseSettings):
             raise ValueError("hold_threshold must be lower than block_threshold")
         if self.job_heartbeat_seconds >= self.job_lease_seconds:
             raise ValueError("job_heartbeat_seconds must be shorter than job_lease_seconds")
+        if MODEL_SERVICE_PROVIDER in self.moderation_provider and not self.model_service_url:
+            raise ValueError("MODEL_SERVICE_URL is required when the real provider is enabled")
         return self
 
     @property

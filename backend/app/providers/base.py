@@ -1,7 +1,15 @@
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
+
+import httpx
+from pydantic import Field
+
+Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
 class FrameKind(StrEnum):
@@ -64,6 +72,42 @@ class ScoredResult:
 class AcceptedForLater:
     http_status: int
     request_id: str | None = None
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        seconds = (retry_at - datetime.now(UTC)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(seconds, 0.0)
+
+
+def raise_for_provider_status(response: httpx.Response) -> None:
+    """Map a non-success HTTP answer to the error class the retry policy acts on."""
+    status = response.status_code
+    if status in (httpx.codes.OK, httpx.codes.ACCEPTED):
+        return
+    if status == httpx.codes.TOO_MANY_REQUESTS:
+        raise ProviderError(
+            ErrorClass.RATE_LIMITED,
+            "rate limited",
+            http_status=status,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+        )
+    error_class = (
+        ErrorClass.SERVER_ERROR
+        if status >= httpx.codes.INTERNAL_SERVER_ERROR
+        else ErrorClass.CLIENT_ERROR
+    )
+    raise ProviderError(error_class, f"HTTP {status}", http_status=status)
 
 
 def frames_to_json(

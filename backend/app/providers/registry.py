@@ -2,6 +2,7 @@ from collections.abc import Callable, Sequence
 
 from app.config import Settings
 from app.providers.base import FrameKind, ModerationProvider
+from app.providers.inference import InferenceProvider
 from app.providers.paid import PaidApiProvider
 
 
@@ -33,6 +34,11 @@ def build_providers(settings: Settings) -> ProviderRegistry:
             score_path=settings.paid_api_score_path,
             timeout_seconds=settings.paid_api_timeout_seconds,
             callback_url=settings.provider_callback_url,
+        ),
+        InferenceProvider.name: lambda: InferenceProvider(
+            base_url=settings.model_service_url or "",
+            timeout_seconds=settings.model_service_timeout_seconds,
+            batch_size=settings.model_service_batch_size,
         ),
     }
     return ProviderRegistry([factories[name]() for name in settings.moderation_provider])

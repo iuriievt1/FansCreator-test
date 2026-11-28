@@ -6,10 +6,15 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20",
     "asyncpg>=0.32",
+    "av>=19",
     "fastapi>=0.165",
     "httpx>=0.29",
+    "imagehash>=4.3.2",
+    "numpy>=2.5",
+    "pillow>=12",
     "pydantic>=2.14",
     "pydantic-settings>=2.16",
+    "python-multipart>=0.0.20",
     "pyyaml>=6.0.3",
     "redis>=8.2",
     "sqlalchemy[asyncio]>=2.1.9",
@@ -42,6 +47,6 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF", "PT"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]
+"tests/**" = ["S101", "S105", "S106", "RUF001"]
 "migrations/**" = ["E501"]
 "scripts/**" = ["S311"]

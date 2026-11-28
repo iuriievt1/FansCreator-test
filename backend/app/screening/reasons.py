@@ -11,5 +11,6 @@ class SystemReason(StrEnum):
     PROVIDER_REJECTED_REQUEST = "provider_rejected_request"
     NO_PROVIDER_FOR_MEDIA = "no_provider_for_media"
     UNREADABLE_MEDIA = "unreadable_media"
+    VIDEO_TOO_LONG = "video_too_long"
     SCREENING_ERROR = "screening_error"
     INCOMPLETE_COVERAGE = "incomplete_coverage"
