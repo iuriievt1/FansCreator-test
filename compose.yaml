@@ -1,0 +1,4 @@
+name: fanscreator-moderation
+
+include:
+  - infra/compose.yaml
