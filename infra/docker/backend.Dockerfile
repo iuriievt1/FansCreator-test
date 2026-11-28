@@ -27,4 +27,4 @@ USER root
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen
 COPY tests ./tests
 USER service
-CMD ["pytest"]
+CMD ["pytest", "-p", "no:cacheprovider"]
