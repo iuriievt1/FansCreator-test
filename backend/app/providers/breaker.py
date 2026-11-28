@@ -63,10 +63,6 @@ class ProviderGate:
         self._probe_key = f"{prefix}:probe"
         self._paused_key = f"{prefix}:paused"
 
-    @property
-    def provider(self) -> str:
-        return self._provider
-
     async def acquire(self) -> GateDecision:
         paused_ms = await self._redis.pttl(self._paused_key)
         if paused_ms > 0:

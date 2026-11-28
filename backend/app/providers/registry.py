@@ -19,9 +19,6 @@ class ProviderRegistry:
     def for_kind(self, kind: FrameKind) -> ModerationProvider | None:
         return next((p for p in self._providers if p.accepts is kind), None)
 
-    def get(self, name: str) -> ModerationProvider | None:
-        return next((p for p in self._providers if p.name == name), None)
-
     async def aclose(self) -> None:
         for provider in self._providers:
             await provider.aclose()

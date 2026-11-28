@@ -51,7 +51,6 @@ class SamplingPolicy:
 
 @dataclass(frozen=True)
 class SampledFrame:
-    timestamp: float
     phash: str
     jpeg: bytes
 
@@ -101,7 +100,7 @@ def sample_image(path: Path, sampling: SamplingPolicy) -> list[SampledFrame]:
     try:
         with Image.open(path) as image:
             image.load()
-            return [_sample(image.convert("RGB"), 0.0, sampling)]
+            return [_sample(image.convert("RGB"), sampling)]
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
         raise UnreadableMediaError(f"cannot decode image: {error}") from error
 
@@ -126,7 +125,7 @@ def sample_video(path: Path, sampling: SamplingPolicy) -> list[SampledFrame]:
                     continue
                 if timestamp > sampling.max_seconds:
                     raise VideoTooLongError(f"frames past {sampling.max_seconds} s")
-                frames.append(_sample(frame.to_image(), timestamp, sampling))
+                frames.append(_sample(frame.to_image(), sampling))
                 samples_taken = math.floor(timestamp / interval + TIMESTAMP_TOLERANCE) + 1
                 next_sample_at = samples_taken * interval
     except av.FFmpegError as error:
@@ -144,10 +143,10 @@ def _duration_seconds(container: Any, stream: Any) -> float | None:
     return None
 
 
-def _sample(image: Image.Image, timestamp: float, sampling: SamplingPolicy) -> SampledFrame:
+def _sample(image: Image.Image, sampling: SamplingPolicy) -> SampledFrame:
     phash = str(imagehash.phash(image))
     thumbnail = image.copy()
     thumbnail.thumbnail((sampling.max_side, sampling.max_side))
     buffer = BytesIO()
     thumbnail.save(buffer, format="JPEG", quality=sampling.jpeg_quality)
-    return SampledFrame(timestamp=timestamp, phash=phash, jpeg=buffer.getvalue())
+    return SampledFrame(phash=phash, jpeg=buffer.getvalue())

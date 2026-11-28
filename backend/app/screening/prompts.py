@@ -40,8 +40,6 @@ class CategoryRule:
 
 
 class PromptPolicy:
-    """Refuses generation prompts that ask for prohibited content."""
-
     def __init__(self, policy: Mapping[str, Any], *, adult_age: int) -> None:
         self._adult_age = adult_age
         self._homoglyphs = str.maketrans(policy["homoglyphs"])
