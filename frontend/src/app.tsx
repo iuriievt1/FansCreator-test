@@ -1,6 +1,6 @@
 import { IdentityForm } from "./components/identity-form";
 import { ReviewQueue } from "./components/review-queue";
-import { useIdentity } from "./hooks/use-identity";
+import { identityKey, useIdentity } from "./hooks/use-identity";
 
 export function App() {
   const [identity, setIdentity] = useIdentity();
@@ -13,7 +13,7 @@ export function App() {
       </header>
       <main>
         {identity ? (
-          <ReviewQueue identity={identity} />
+          <ReviewQueue key={identityKey(identity)} identity={identity} />
         ) : (
           <p className="queue-state">
             Enter a workspace admin to see the media held for review in that workspace.

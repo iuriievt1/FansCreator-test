@@ -4,9 +4,12 @@
   --border: #e2e2e6;
   --surface: #ffffff;
   --background: #f6f6f8;
+  --skeleton: #ececf0;
   --accent: #2457d6;
+  --on-accent: #ffffff;
   --danger: #c0262d;
   --danger-surface: #fdecec;
+  --warning: #d9a400;
   --warning-surface: #fff6e0;
   font-family:
     system-ui,
@@ -69,7 +72,7 @@ button {
   border: 1px solid var(--accent);
   border-radius: 6px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   cursor: pointer;
 }
 
@@ -123,7 +126,11 @@ input:focus-visible {
 
 .banner-warning {
   background: var(--warning-surface);
-  border: 1px solid #d9a400;
+  border: 1px solid var(--warning);
+}
+
+.table-scroll {
+  overflow-x: auto;
 }
 
 .queue-table {
@@ -131,7 +138,6 @@ input:focus-visible {
   border-collapse: collapse;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
 }
 
 .queue-table th,
@@ -167,35 +173,17 @@ input:focus-visible {
 .skeleton-bar {
   height: 20px;
   border-radius: 4px;
-  background: linear-gradient(90deg, #ececf0, #f6f6f8, #ececf0);
+  background: linear-gradient(90deg, var(--skeleton), var(--background), var(--skeleton));
 }
 
 .visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@media (max-width: 640px) {
-  .queue-table thead {
-    display: none;
-  }
-
-  .queue-table,
-  .queue-table tbody,
-  .queue-table tr,
-  .queue-table td {
-    display: block;
-  }
-
-  .queue-table td {
-    border-bottom: none;
-  }
-
-  .queue-table tr {
-    border-bottom: 1px solid var(--border);
-  }
 }

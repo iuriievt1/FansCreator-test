@@ -1,5 +1,6 @@
-export type MediaStatus = "pending" | "published" | "held" | "blocked";
-export type HoldKind = "content" | "system";
+type MediaStatus = "pending" | "published" | "held" | "blocked";
+type HoldKind = "content" | "system";
+export type ReviewDecision = "approve" | "reject";
 
 export interface ReviewItem {
   id: string;
@@ -19,9 +20,7 @@ export interface Identity {
   workspaceId: string;
 }
 
-export type ReviewDecision = "approve" | "reject";
-
-export class ApiError extends Error {
+class ApiError extends Error {
   readonly status: number;
 
   constructor(status: number, message: string) {
@@ -32,8 +31,13 @@ export class ApiError extends Error {
 }
 
 const API_PREFIX = "/api";
+const FIRST_SERVER_ERROR = 500;
 
-async function request<T>(path: string, identity: Identity, init: RequestInit = {}): Promise<T> {
+export function isTransientFailure(error: Error): boolean {
+  return !(error instanceof ApiError) || error.status >= FIRST_SERVER_ERROR;
+}
+
+async function request(path: string, identity: Identity, init: RequestInit = {}): Promise<unknown> {
   const response = await fetch(`${API_PREFIX}${path}`, {
     ...init,
     headers: {
@@ -42,34 +46,42 @@ async function request<T>(path: string, identity: Identity, init: RequestInit = 
       ...init.headers,
     },
   });
+  const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new ApiError(response.status, await describeFailure(response));
+    throw new ApiError(
+      response.status,
+      errorDetail(body) ?? `${response.status} ${response.statusText}`.trim(),
+    );
   }
-  return (await response.json()) as T;
+  return body;
 }
 
-async function describeFailure(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string") {
-      return body.detail;
-    }
-  } catch {
-    // Non-JSON error bodies (proxy pages, timeouts) fall through to the status line.
+function errorDetail(body: unknown): string | null {
+  return body !== null &&
+    typeof body === "object" &&
+    "detail" in body &&
+    typeof body.detail === "string"
+    ? body.detail
+    : null;
+}
+
+export async function fetchReviewQueue(
+  identity: Identity,
+  signal?: AbortSignal,
+): Promise<ReviewItem[]> {
+  const body = await request("/review", identity, { signal });
+  if (!Array.isArray(body)) {
+    throw new Error("the review queue response is not a list");
   }
-  return `${response.status} ${response.statusText}`.trim();
+  return body as ReviewItem[];
 }
 
-export function fetchReviewQueue(identity: Identity, signal?: AbortSignal): Promise<ReviewItem[]> {
-  return request<ReviewItem[]>("/review", identity, { signal });
-}
-
-export function submitReviewDecision(
+export async function submitReviewDecision(
   identity: Identity,
   mediaId: string,
   decision: ReviewDecision,
-): Promise<ReviewItem> {
-  return request<ReviewItem>(`/review/${encodeURIComponent(mediaId)}/${decision}`, identity, {
+): Promise<void> {
+  await request(`/review/${encodeURIComponent(mediaId)}/${decision}`, identity, {
     method: "POST",
   });
 }

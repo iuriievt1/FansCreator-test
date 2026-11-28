@@ -1,39 +1,46 @@
-import { type FormEvent, useId } from "react";
+import { type FormEvent, useId, useState } from "react";
 
 import type { Identity } from "../api/client";
+import { identityKey } from "../hooks/use-identity";
+
+const NO_WHITESPACE = "\\S+";
 
 interface IdentityFormProps {
   identity: Identity | null;
   onChange: (identity: Identity) => void;
 }
 
+function draftOf(identity: Identity | null) {
+  return {
+    key: identityKey(identity),
+    userId: identity?.userId ?? "",
+    workspaceId: identity?.workspaceId ?? "",
+  };
+}
+
 export function IdentityForm({ identity, onChange }: IdentityFormProps) {
   const userFieldId = useId();
   const workspaceFieldId = useId();
+  const [draft, setDraft] = useState(() => draftOf(identity));
+  if (draft.key !== identityKey(identity)) {
+    setDraft(draftOf(identity));
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const userId = String(form.get("userId") ?? "").trim();
-    const workspaceId = String(form.get("workspaceId") ?? "").trim();
-    if (userId && workspaceId) {
-      onChange({ userId, workspaceId });
-    }
+    onChange({ userId: draft.userId.trim(), workspaceId: draft.workspaceId.trim() });
   }
 
   return (
-    <form
-      className="identity-form"
-      onSubmit={handleSubmit}
-      key={identity ? `${identity.userId}@${identity.workspaceId}` : "none"}
-    >
+    <form className="identity-form" onSubmit={handleSubmit}>
       <div className="field">
         <label htmlFor={userFieldId}>User ID</label>
         <input
           id={userFieldId}
           name="userId"
-          defaultValue={identity?.userId ?? ""}
-          placeholder="admin_v"
+          value={draft.userId}
+          onChange={(event) => setDraft({ ...draft, userId: event.target.value })}
+          pattern={NO_WHITESPACE}
           required
         />
       </div>
@@ -42,8 +49,9 @@ export function IdentityForm({ identity, onChange }: IdentityFormProps) {
         <input
           id={workspaceFieldId}
           name="workspaceId"
-          defaultValue={identity?.workspaceId ?? ""}
-          placeholder="ws_verified"
+          value={draft.workspaceId}
+          onChange={(event) => setDraft({ ...draft, workspaceId: event.target.value })}
+          pattern={NO_WHITESPACE}
           required
         />
       </div>

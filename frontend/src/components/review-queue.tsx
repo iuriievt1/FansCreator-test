@@ -1,4 +1,9 @@
-import type { Identity, ReviewItem } from "../api/client";
+import {
+  isTransientFailure,
+  type Identity,
+  type ReviewDecision,
+  type ReviewItem,
+} from "../api/client";
 import { useReviewDecision, useReviewQueue } from "../hooks/use-review-queue";
 
 const SKELETON_ROWS = 3;
@@ -20,7 +25,10 @@ export function ReviewQueue({ identity }: ReviewQueueProps) {
     return (
       <section className="queue-state error" role="alert">
         <h2>Could not load the review queue</h2>
-        <p>{queue.error.message}. Media may be waiting for review; this is not an empty queue.</p>
+        <p>{queue.error.message}</p>
+        {isTransientFailure(queue.error) && (
+          <p>Media may be waiting for review; this is not an empty queue.</p>
+        )}
         <button type="button" onClick={retry} disabled={queue.isFetching}>
           Retry
         </button>
@@ -53,28 +61,29 @@ export function ReviewQueue({ identity }: ReviewQueueProps) {
           <p>Media held for a human decision in this workspace will appear here.</p>
         </div>
       ) : (
-        <table className="queue-table">
-          <thead>
-            <tr>
-              <th scope="col">Media</th>
-              <th scope="col">Why held</th>
-              <th scope="col">Submitted</th>
-              <th scope="col">
-                <span className="visually-hidden">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => (
-              <QueueRow
-                key={item.id}
-                item={item}
-                busy={decision.isPending && decision.variables?.mediaId === item.id}
-                onDecide={(choice) => decision.mutate({ mediaId: item.id, decision: choice })}
-              />
-            ))}
-          </tbody>
-        </table>
+        <div className="table-scroll">
+          <table className="queue-table">
+            <thead>
+              <tr>
+                <th scope="col">Media</th>
+                <th scope="col">Why held</th>
+                <th scope="col">Submitted</th>
+                <th scope="col">Decision</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <QueueRow
+                  key={item.id}
+                  item={item}
+                  busy={decision.isPending}
+                  deciding={decision.isPending && decision.variables.mediaId === item.id}
+                  onDecide={(choice) => decision.mutate({ mediaId: item.id, decision: choice })}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );
@@ -83,12 +92,13 @@ export function ReviewQueue({ identity }: ReviewQueueProps) {
 interface QueueRowProps {
   item: ReviewItem;
   busy: boolean;
-  onDecide: (decision: "approve" | "reject") => void;
+  deciding: boolean;
+  onDecide: (decision: ReviewDecision) => void;
 }
 
-function QueueRow({ item, busy, onDecide }: QueueRowProps) {
+function QueueRow({ item, busy, deciding, onDecide }: QueueRowProps) {
   return (
-    <tr>
+    <tr aria-busy={deciding}>
       <td>
         <code className="media-id">{item.id}</code>
         <div className="muted">
@@ -113,13 +123,26 @@ function QueueRow({ item, busy, onDecide }: QueueRowProps) {
       <td>
         <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time>
       </td>
-      <td className="actions">
-        <button type="button" disabled={busy} onClick={() => onDecide("approve")}>
-          Approve
-        </button>
-        <button type="button" className="danger" disabled={busy} onClick={() => onDecide("reject")}>
-          Reject
-        </button>
+      <td>
+        <div className="actions">
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={`Approve ${item.id}`}
+            onClick={() => onDecide("approve")}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            aria-label={`Reject ${item.id}`}
+            onClick={() => onDecide("reject")}
+          >
+            Reject
+          </button>
+        </div>
       </td>
     </tr>
   );
@@ -134,7 +157,7 @@ function QueueSkeleton() {
       <table className="queue-table" aria-hidden="true">
         <tbody>
           {Array.from({ length: SKELETON_ROWS }, (_, row) => (
-            <tr key={row} className="skeleton-row">
+            <tr key={row}>
               <td colSpan={4}>
                 <div className="skeleton-bar" />
               </td>
